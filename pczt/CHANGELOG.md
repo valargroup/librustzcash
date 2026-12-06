@@ -10,6 +10,10 @@ workspace.
 
 ## [Unreleased]
 
+### Changed
+- `pczt::roles::creator::Creator::new` accepts the NU8 consensus branch ID and
+  creates a v6 PCZT for it.
+
 ## [0.10.0-keystone.0] - 2026-11-10
 
 This is a backport release to enable downstream users that cannot yet

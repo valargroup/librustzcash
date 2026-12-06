@@ -32,6 +32,7 @@ use crate::consensus::{BlockHeight, NetworkType, NetworkUpgrade, Parameters};
 ///         nu6_2: Some(BlockHeight::from_u32(1)),
 ///         nu6_3: Some(BlockHeight::from_u32(1)),
 ///         nu7: Some(BlockHeight::from_u32(1)),
+///         nu8: None,
 ///         #[cfg(zcash_unstable = "nutachyon")]
 ///         nu_tachyon: Some(BlockHeight::from_u32(1)),
 ///     };
@@ -51,6 +52,8 @@ pub struct LocalNetwork {
     pub nu6_3: Option<BlockHeight>,
     /// The NU7 activation height for this network, or `None` if NU7 never activates.
     pub nu7: Option<BlockHeight>,
+    /// The NU8 activation height for this network, or `None` if NU8 never activates.
+    pub nu8: Option<BlockHeight>,
     #[cfg(zcash_unstable = "nutachyon")]
     pub nu_tachyon: Option<BlockHeight>,
 }
@@ -74,6 +77,7 @@ impl Parameters for LocalNetwork {
             NetworkUpgrade::Nu6_2 => self.nu6_2,
             NetworkUpgrade::Nu6_3 => self.nu6_3,
             NetworkUpgrade::Nu7 => self.nu7,
+            NetworkUpgrade::Nu8 => self.nu8,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => self.nu_tachyon,
         }
@@ -116,6 +120,7 @@ mod tests {
             nu6_2: Some(expected_nu6_2),
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
+            nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: Some(expected_nu_tachyon),
         };
@@ -167,6 +172,7 @@ mod tests {
             nu6_2: Some(expected_nu6_2),
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
+            nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: Some(expected_nu_tachyon),
         };
@@ -250,6 +256,7 @@ mod tests {
             nu6_2: Some(expected_nu6_2),
             nu6_3: Some(expected_nu6_3),
             nu7: Some(expected_nu7),
+            nu8: None,
             #[cfg(zcash_unstable = "nutachyon")]
             nu_tachyon: Some(expected_nu_tachyon),
         };

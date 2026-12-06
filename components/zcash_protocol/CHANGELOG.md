@@ -10,6 +10,12 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}`
+
+### Changed
+- `zcash_protocol::local_consensus::LocalNetwork` has a new `nu8` field.
+
 ## [0.11.0] - 2026-10-21
 
 This release sets the NU7 mainnet activation height to 3543405.

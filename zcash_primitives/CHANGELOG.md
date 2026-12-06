@@ -10,6 +10,10 @@ workspace.
 
 ## [Unreleased]
 
+### Changed
+- `TxVersion::valid_in_branch` accepts v5 and v6 transactions under
+  `BranchId::Nu8`, and `TxVersion::suggested_for_branch` returns v6 for it.
+
 ## [0.31.0-keystone.0] - 2026-11-10
 
 This is a backport release to enable downstream users that cannot yet

@@ -894,6 +894,37 @@ mod extraction_tests {
     }
 
     #[test]
+    fn nu8_pczts_extract_in_v5_and_v6_formats() {
+        /// Any expiry height; NU8 has no Mainnet activation height to fall under.
+        const EXPIRY_HEIGHT: u32 = 10_000_000;
+        /// Mainnet's registered coin type; no keys or addresses are present in this fixture.
+        const COIN_TYPE: u32 = 133;
+        let v6 = Creator::new(BranchId::Nu8.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None)
+            .unwrap()
+            .build()
+            .unwrap()
+            .into_effects()
+            .unwrap();
+        assert_eq!(v6.version(), TxVersion::V6);
+        assert_eq!(v6.consensus_branch_id(), BranchId::Nu8);
+
+        let mut v5 = Creator::new(
+            BranchId::Nu6.into(),
+            EXPIRY_HEIGHT,
+            COIN_TYPE,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        v5.global.consensus_branch_id = BranchId::Nu8.into();
+        let v5 = v5.into_effects().unwrap();
+        assert_eq!(v5.version(), TxVersion::V5);
+        assert_eq!(v5.consensus_branch_id(), BranchId::Nu8);
+    }
+
+    #[test]
     fn v5_pczt_with_ironwood_data_does_not_extract() {
         let mut pczt = Creator::new(
             BranchId::Nu6.into(),

@@ -279,6 +279,17 @@ fn v4_transactions_remain_valid_in_nu6_3() {
 }
 
 #[test]
+fn nu8_accepts_v5_and_v6_transactions() {
+    assert!(!TxVersion::V4.valid_in_branch(BranchId::Nu8));
+    assert!(TxVersion::V5.valid_in_branch(BranchId::Nu8));
+    assert!(TxVersion::V6.valid_in_branch(BranchId::Nu8));
+    assert_eq!(
+        TxVersion::suggested_for_branch(BranchId::Nu8),
+        TxVersion::V6
+    );
+}
+
+#[test]
 fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
     fn empty_hash(personal: &[u8; 16]) -> Blake2bHash {
         Params::new().hash_length(32).personal(personal).hash(&[])
