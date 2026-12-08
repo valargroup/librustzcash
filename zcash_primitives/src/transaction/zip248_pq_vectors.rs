@@ -392,3 +392,15 @@ fn pq_signing_context_is_required_and_checked() {
         ))
     ));
 }
+
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+#[test]
+fn pq_vectors_pass_the_transaction_local_rules() {
+    for vector in corpus::TEST_VECTORS {
+        let tx = TransactionBytes::read(vector.tx)
+            .unwrap()
+            .validate_v7()
+            .unwrap_or_else(|error| panic!("{}: {error:?}", vector.name));
+        assert_eq!(hex::encode(tx.txid().as_ref()), hex::encode(vector.txid));
+    }
+}

@@ -3999,8 +3999,13 @@ pub enum V7ConsensusError {
     OrchardPoolBalanceNegative { value: ZatBalance },
     /// A coinbase transaction spends a transparent output. (Bundle-local
     /// rule: the transparent bundle of a coinbase transaction must have
-    /// `tx_in_count = 0`.)
-    CoinbaseTransparentInputs { tx_in_count: usize },
+    /// `tx_in_count = 0` and `pq_in_count = 0`.)
+    CoinbaseTransparentInputs {
+        /// The number of legacy transparent inputs.
+        tx_in_count: usize,
+        /// The number of post-quantum transparent inputs.
+        pq_in_count: usize,
+    },
     /// A coinbase transaction has Sapling spends. (Bundle-local rule:
     /// `nSpendsSapling` must be 0 for coinbase transactions.)
     CoinbaseSaplingSpends { spend_count: usize },
@@ -4011,10 +4016,26 @@ pub enum V7ConsensusError {
         /// The bundle whose flags are invalid.
         bundle_type: BundleType,
     },
-    /// A transparent input refers to the null outpoint.
+    /// The legacy or the post-quantum input list has more than
+    /// [`zip248::MAX_INPUT_COUNT`] entries, so an input's position does not fit the two
+    /// bytes of its signature digest. Decoding rejects such a transaction; this covers
+    /// transaction data built in code.
+    TooManyTransparentInputs {
+        /// The number of legacy transparent inputs.
+        tx_in_count: usize,
+        /// The number of post-quantum transparent inputs.
+        pq_in_count: usize,
+    },
+    /// A legacy or post-quantum transparent input refers to the null outpoint.
     NullPrevout,
+    /// Two transparent inputs, legacy or post-quantum, have the same previous output,
+    /// so the transaction spends one coin twice.
+    DuplicatePrevout,
+    /// The legacy and post-quantum transparent outputs are worth more than `MAX_MONEY`
+    /// in total.
+    TransparentOutputTotalTooLarge,
     /// The transparent delta cannot match any nonnegative input values, or differs
-    /// from the negated output total when there are no inputs.
+    /// from the negated output total when there are no legacy or post-quantum inputs.
     TransparentDeltaMismatch,
     /// The coinbase bundle's value pool delta does not equal
     /// `blockSubsidy - sum(mLockboxDeposits) - NSMFeeContribution`, where the
@@ -4151,10 +4172,12 @@ impl core::fmt::Display for V7ConsensusError {
                 "Orchard pool balance is negative ({})",
                 i64::from(*value)
             ),
-            V7ConsensusError::CoinbaseTransparentInputs { tx_in_count } => write!(
+            V7ConsensusError::CoinbaseTransparentInputs {
+                tx_in_count,
+                pq_in_count,
+            } => write!(
                 f,
-                "coinbase transaction spends {} transparent output(s)",
-                tx_in_count
+                "coinbase transaction has {tx_in_count} legacy and {pq_in_count} post-quantum transparent input(s)",
             ),
             V7ConsensusError::CoinbaseSaplingSpends { spend_count } => write!(
                 f,
@@ -4169,8 +4192,22 @@ impl core::fmt::Display for V7ConsensusError {
                 "bundleType {} enables neither spends nor outputs",
                 bundle_type.to_u64()
             ),
+            V7ConsensusError::TooManyTransparentInputs {
+                tx_in_count,
+                pq_in_count,
+            } => write!(
+                f,
+                "transparent bundle has {tx_in_count} legacy and {pq_in_count} post-quantum inputs; each list holds at most {}",
+                zip248::MAX_INPUT_COUNT
+            ),
             V7ConsensusError::NullPrevout => {
                 f.write_str("transparent input refers to the null outpoint")
+            }
+            V7ConsensusError::DuplicatePrevout => {
+                f.write_str("two transparent inputs have the same previous output")
+            }
+            V7ConsensusError::TransparentOutputTotalTooLarge => {
+                f.write_str("transparent outputs are worth more than MAX_MONEY in total")
             }
             V7ConsensusError::TransparentDeltaMismatch => {
                 f.write_str("transparent delta is inconsistent with the output total")
@@ -4286,8 +4323,11 @@ impl<A: Authorization> TransactionData<A> {
     /// [ZIP 248 §Consensus Rules](https://zips.z.cash/zip-0248#consensus-rules).
     ///
     /// Checks registration and branch compatibility, balances, coinbase restrictions, expiry heights,
-    /// Orchard-family flags, null transparent prevouts, and input/output presence.
-    /// Returns the first violation found.
+    /// Orchard-family flags, input/output presence, and the transparent inputs and outputs:
+    /// at most [`zip248::MAX_INPUT_COUNT`] legacy and as many post-quantum (PQ) inputs, no
+    /// null or repeated previous output among the legacy and PQ inputs, a legacy and PQ
+    /// output total of at most `MAX_MONEY`, and a transparent delta consistent with that
+    /// total. Returns the first violation found.
     ///
     /// Whether the transaction is a coinbase transaction is determined by the
     /// presence of its coinbase bundle, as ZIP 248 defines it.
@@ -4300,9 +4340,11 @@ impl<A: Authorization> TransactionData<A> {
     /// Network activation is not inferred from the branch ID or expiry height;
     /// use [`Self::check_v7_contextual_rules`] with the inclusion height.
     ///
-    /// This does not verify proofs or signatures, detect repeated prevouts or nullifiers,
-    /// or enforce shielded spend, output, or action count limits. With transparent
-    /// inputs, the consumer must check their actual values and the total output range.
+    /// This does not verify proofs or signatures, detect repeated nullifiers, or enforce
+    /// shielded spend, output, or action count limits. With legacy or PQ inputs, the
+    /// consumer must check that the transparent delta equals the value of the coins they
+    /// spend less the output total, that each legacy input spends a legacy coin and each
+    /// PQ input a PQ coin, and that no other transaction spends the same coins.
     pub fn check_v7_consensus_rules(&self) -> Result<(), V7ConsensusError> {
         if self.version != TxVersion::V7 {
             return Err(V7ConsensusError::NotV7);
@@ -4414,10 +4456,11 @@ impl<A: Authorization> TransactionData<A> {
             // unspendable input that carried the block height in earlier
             // transaction versions.
             if let Some(transparent_bundle) = self.transparent_bundle.as_ref()
-                && !transparent_bundle.vin.is_empty()
+                && transparent_bundle.has_inputs()
             {
                 return Err(V7ConsensusError::CoinbaseTransparentInputs {
                     tx_in_count: transparent_bundle.vin.len(),
+                    pq_in_count: transparent_bundle.pq_vin.len(),
                 });
             }
 
@@ -4523,15 +4566,21 @@ impl<A: Authorization> TransactionData<A> {
 
         // [ZIP 248 §Cross-bundle and chain-context rules]: input-side and
         // output-side conditions. Counts and flags are zero for an absent
-        // bundle.
-        let tx_in_count = self
+        // bundle. The protocol's transparent input and output counts include
+        // the post-quantum (PQ) inputs and outputs.
+        let (legacy_inputs, pq_inputs, legacy_outputs, pq_outputs) = self
             .transparent_bundle
             .as_ref()
-            .map_or(0, |bundle| bundle.vin.len());
-        let tx_out_count = self
-            .transparent_bundle
-            .as_ref()
-            .map_or(0, |bundle| bundle.vout.len());
+            .map_or((&[][..], &[][..], &[][..], &[][..]), |bundle| {
+                (
+                    &bundle.vin[..],
+                    &bundle.pq_vin[..],
+                    &bundle.vout[..],
+                    &bundle.pq_vout[..],
+                )
+            });
+        let tx_in_count = legacy_inputs.len() + pq_inputs.len();
+        let tx_out_count = legacy_outputs.len() + pq_outputs.len();
         let n_spends_sapling = self
             .sapling_bundle
             .as_ref()
@@ -4594,21 +4643,45 @@ impl<A: Authorization> TransactionData<A> {
                 return Err(V7ConsensusError::NoSpendsOrOutputs { bundle_type });
             }
         }
-        if self.transparent_bundle.as_ref().is_some_and(|bundle| {
-            bundle
-                .vin
+        // Each input's signature digest commits to its position in its own list in two
+        // bytes, so neither list may be longer than 2^16 entries. Decoding rejects a
+        // longer list too.
+        if legacy_inputs.len() > zip248::MAX_INPUT_COUNT
+            || pq_inputs.len() > zip248::MAX_INPUT_COUNT
+        {
+            return Err(V7ConsensusError::TooManyTransparentInputs {
+                tx_in_count: legacy_inputs.len(),
+                pq_in_count: pq_inputs.len(),
+            });
+        }
+        let prevouts = || {
+            legacy_inputs
                 .iter()
-                .any(|input| input.prevout() == &transparent::OutPoint::NULL)
-        }) {
+                .map(|input| input.prevout())
+                .chain(pq_inputs.iter().map(|input| input.prevout()))
+        };
+        if prevouts().any(|prevout| prevout == &transparent::OutPoint::NULL) {
             return Err(V7ConsensusError::NullPrevout);
         }
-        let output_total: i128 = self.transparent_bundle.as_ref().map_or(0, |bundle| {
-            bundle
-                .vout
-                .iter()
-                .map(|output| i128::from(output.value().into_u64()))
-                .sum()
-        });
+        // Legacy and PQ inputs spend from one set of coins, so a previous output
+        // repeated within either list or across the two spends one coin twice.
+        let mut sorted: Vec<_> = prevouts().collect();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(V7ConsensusError::DuplicatePrevout);
+        }
+        // The cap applies to the combined total of legacy and PQ outputs. `Zatoshis`
+        // addition fails past `MAX_MONEY`, so no number of outputs can wrap the total.
+        let output_total: Option<Zatoshis> = legacy_outputs
+            .iter()
+            .map(|output| output.value())
+            .chain(pq_outputs.iter().map(|output| output.value()))
+            .sum();
+        let output_total = i128::from(
+            output_total
+                .ok_or(V7ConsensusError::TransparentOutputTotalTooLarge)?
+                .into_u64(),
+        );
         let transparent_delta = i128::from(i64::from(
             self.value_pool_deltas
                 .value_delta(BundleType::TRANSPARENT)

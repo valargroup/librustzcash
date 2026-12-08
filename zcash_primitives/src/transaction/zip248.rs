@@ -817,6 +817,18 @@ impl MinerSignals {
     }
 }
 
+/// The largest number of entries in each of the two input lists of a v7 transparent
+/// bundle: the legacy inputs (`tx_in_count`) and the post-quantum inputs
+/// (`pq_in_count`).
+///
+/// Each input's signature digest commits to its position in its list as a two-byte
+/// integer, so every position has a digest only when a list has at most 2^16 entries.
+/// Past that, an input whose script checks no signature would be valid at a position
+/// that has no digest. Decoding and
+/// [`TransactionData::check_v7_consensus_rules`](super::TransactionData::check_v7_consensus_rules)
+/// both enforce this cap. The 2,000,000-byte block size limit already implies it.
+pub const MAX_INPUT_COUNT: usize = 1 << 16;
+
 /// The largest permitted non-coinbase `nExpiryHeight` value.
 #[cfg(all(feature = "sapling", feature = "orchard"))]
 pub(crate) const MAX_EXPIRY_HEIGHT: u32 = 499_999_999;

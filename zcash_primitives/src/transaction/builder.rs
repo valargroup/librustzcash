@@ -1749,6 +1749,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 return Err(Error::V7Consensus(
                     super::V7ConsensusError::CoinbaseTransparentInputs {
                         tx_in_count: self.transparent_builder.inputs().len(),
+                        pq_in_count: 0,
                     },
                 ));
             }

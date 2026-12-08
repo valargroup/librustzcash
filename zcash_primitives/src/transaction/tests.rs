@@ -4727,6 +4727,286 @@ mod zip248_tests {
             check_both(data, V7ConsensusError::NullPrevout);
         }
 
+        /// Rules on post-quantum (PQ) transparent inputs and outputs.
+        mod pq {
+            use super::super::super::super::{
+                Authorized, TransactionBytes, TransactionData, TxVersion, V7ConsensusError,
+                V7ValidationError, zip248,
+            };
+            use super::{
+                check_both, coinbase_effects, transparent_auth, validate, vp_entry, wire_tx,
+            };
+            use alloc::vec;
+            use alloc::vec::Vec;
+            use transparent::{
+                address::Script,
+                bundle::{
+                    Authorized as TransparentAuthorized, Bundle, OutPoint, PqFormat, PqScheme,
+                    PqTxIn, PqTxOut, TxIn, TxOut,
+                },
+            };
+            use zcash_encoding::CompactSize;
+            use zcash_protocol::{
+                consensus::BranchId,
+                value::{MAX_MONEY, ZatBalance, Zatoshis},
+            };
+
+            fn outpoint(n: u32) -> OutPoint {
+                OutPoint::new([1; 32], n)
+            }
+
+            fn legacy_input(prevout: OutPoint) -> TxIn<TransparentAuthorized> {
+                TxIn::from_parts(prevout, Script::default(), 0)
+            }
+
+            fn pq_input(prevout: OutPoint) -> PqTxIn<TransparentAuthorized> {
+                PqTxIn::from_parts(prevout, Script::default(), 0)
+            }
+
+            fn legacy_output(value: u64) -> TxOut<Zatoshis> {
+                TxOut::new(Zatoshis::from_u64(value).unwrap(), Script::default())
+            }
+
+            fn pq_output(value: u64) -> PqTxOut<Zatoshis> {
+                PqTxOut::new(
+                    Zatoshis::from_u64(value).unwrap(),
+                    PqFormat::ZERO,
+                    PqScheme::BONSAI,
+                    [7; 32],
+                )
+            }
+
+            fn bundle(
+                vin: Vec<TxIn<TransparentAuthorized>>,
+                vout: Vec<TxOut<Zatoshis>>,
+                pq_vin: Vec<PqTxIn<TransparentAuthorized>>,
+                pq_vout: Vec<PqTxOut<Zatoshis>>,
+            ) -> Bundle<TransparentAuthorized, Zatoshis> {
+                Bundle {
+                    vin,
+                    vout,
+                    pq_vin,
+                    pq_vout,
+                    authorization: TransparentAuthorized,
+                }
+            }
+
+            /// A v7 transaction with `bundle`, whose transparent delta of 1000 zatoshis
+            /// pays the fee.
+            fn transparent_tx(
+                bundle: Bundle<TransparentAuthorized, Zatoshis>,
+            ) -> TransactionData<Authorized> {
+                let mut vp = zip248::ValuePoolDeltasBuilder::new();
+                vp.set(
+                    zip248::BundleId::new(
+                        zip248::BundleType::TRANSPARENT,
+                        zip248::BundleVariant::DEFAULT,
+                    ),
+                    ZatBalance::const_from_i64(1000),
+                )
+                .unwrap();
+                vp.set_fee(Zatoshis::const_from_u64(1000)).unwrap();
+                TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                    TxVersion::V7,
+                    BranchId::Nu8,
+                    0,
+                    100.into(),
+                    vp.build(),
+                    Some(bundle),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                )
+                .unwrap()
+            }
+
+            /// Transparent effecting data with no legacy entry and these PQ entries.
+            fn pq_effects(pq_inputs: usize, pq_output_values: &[i64]) -> Vec<u8> {
+                let mut buf = vec![0x00, 0x00];
+                CompactSize::write(&mut buf, pq_inputs).unwrap();
+                for n in 0..pq_inputs {
+                    buf.extend_from_slice(&[1u8; 32]);
+                    buf.extend_from_slice(&u32::try_from(n).unwrap().to_le_bytes());
+                    buf.extend_from_slice(&0u32.to_le_bytes());
+                }
+                CompactSize::write(&mut buf, pq_output_values.len()).unwrap();
+                for value in pq_output_values {
+                    buf.extend_from_slice(&value.to_le_bytes());
+                    buf.extend_from_slice(&[0x00, 0x01]);
+                    buf.extend_from_slice(&[7u8; 32]);
+                }
+                if pq_inputs > 0 {
+                    buf.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+                }
+                buf
+            }
+
+            #[test]
+            fn pq_entries_satisfy_the_side_conditions() {
+                // PQ inputs alone satisfy the input side, and PQ outputs alone the
+                // output side.
+                transparent_tx(bundle(
+                    vec![],
+                    vec![],
+                    vec![pq_input(outpoint(0))],
+                    vec![pq_output(500)],
+                ))
+                .check_v7_consensus_rules()
+                .unwrap();
+            }
+
+            #[test]
+            fn pq_null_prevout_is_rejected_by_both_validators() {
+                check_both(
+                    transparent_tx(bundle(
+                        vec![],
+                        vec![],
+                        vec![pq_input(outpoint(0)), pq_input(OutPoint::NULL)],
+                        vec![pq_output(500)],
+                    )),
+                    V7ConsensusError::NullPrevout,
+                );
+            }
+
+            #[test]
+            fn repeated_prevouts_are_rejected_by_both_validators() {
+                for (vin, pq_vin) in [
+                    (vec![outpoint(0), outpoint(0)], vec![]),
+                    (vec![], vec![outpoint(0), outpoint(0)]),
+                    (vec![outpoint(0)], vec![outpoint(0)]),
+                    (
+                        vec![outpoint(0), outpoint(1)],
+                        vec![outpoint(2), outpoint(1)],
+                    ),
+                ] {
+                    check_both(
+                        transparent_tx(bundle(
+                            vin.into_iter().map(legacy_input).collect(),
+                            vec![legacy_output(500)],
+                            pq_vin.into_iter().map(pq_input).collect(),
+                            vec![],
+                        )),
+                        V7ConsensusError::DuplicatePrevout,
+                    );
+                }
+                transparent_tx(bundle(
+                    vec![legacy_input(outpoint(0))],
+                    vec![legacy_output(500)],
+                    vec![pq_input(outpoint(1))],
+                    vec![],
+                ))
+                .check_v7_consensus_rules()
+                .unwrap();
+            }
+
+            #[test]
+            fn transparent_output_total_is_capped_at_max_money() {
+                let tx = |legacy: Vec<u64>, pq: Vec<u64>| {
+                    transparent_tx(bundle(
+                        vec![legacy_input(outpoint(0))],
+                        legacy.into_iter().map(legacy_output).collect(),
+                        vec![],
+                        pq.into_iter().map(pq_output).collect(),
+                    ))
+                };
+                for (legacy, pq) in [
+                    (vec![MAX_MONEY], vec![1]),
+                    (vec![], vec![MAX_MONEY, 1]),
+                    (vec![MAX_MONEY, MAX_MONEY], vec![]),
+                ] {
+                    check_both(
+                        tx(legacy, pq),
+                        V7ConsensusError::TransparentOutputTotalTooLarge,
+                    );
+                }
+                for (legacy, pq) in [(vec![MAX_MONEY - 1], vec![1]), (vec![], vec![MAX_MONEY, 0])] {
+                    tx(legacy, pq).check_v7_consensus_rules().unwrap();
+                }
+            }
+
+            #[test]
+            fn each_transparent_input_list_is_capped() {
+                let inputs = |count: usize| (0..count).map(|n| outpoint(u32::try_from(n).unwrap()));
+                let cap = zip248::MAX_INPUT_COUNT;
+                for (legacy, pq) in [(cap + 1, 0), (0, cap + 1), (cap + 1, cap + 1)] {
+                    let tx = transparent_tx(bundle(
+                        inputs(legacy).map(legacy_input).collect(),
+                        vec![legacy_output(500)],
+                        inputs(pq).map(pq_input).collect(),
+                        vec![],
+                    ));
+                    assert_eq!(
+                        tx.check_v7_consensus_rules(),
+                        Err(V7ConsensusError::TooManyTransparentInputs {
+                            tx_in_count: legacy,
+                            pq_in_count: pq,
+                        })
+                    );
+                }
+                // Each list may hold the cap. The lists share no previous output here.
+                let tx = transparent_tx(bundle(
+                    vec![legacy_input(OutPoint::new([2; 32], 0))],
+                    vec![legacy_output(500)],
+                    inputs(cap).map(pq_input).collect(),
+                    vec![],
+                ));
+                tx.check_v7_consensus_rules().unwrap();
+            }
+
+            #[test]
+            fn coinbase_pq_inputs_are_rejected() {
+                let bytes = wire_tx(
+                    BranchId::Nu8,
+                    &[],
+                    &[
+                        (0, 0, pq_effects(1, &[1000])),
+                        (1, 0, coinbase_effects(0, 0)),
+                    ],
+                    &[(0, 0, transparent_auth(0))],
+                );
+                assert!(matches!(
+                    validate(&bytes),
+                    Err(V7ValidationError::Consensus(
+                        V7ConsensusError::CoinbaseTransparentInputs {
+                            tx_in_count: 0,
+                            pq_in_count: 1
+                        }
+                    ))
+                ));
+            }
+
+            #[test]
+            fn pq_output_only_delta_is_checked_locally() {
+                for claimed_payout in [999, 1000, 1001] {
+                    let wire = wire_tx(
+                        BranchId::Nu8,
+                        &[
+                            vp_entry(0, 0, -claimed_payout),
+                            vp_entry(1, 0, claimed_payout),
+                        ],
+                        &[
+                            (0, 0, pq_effects(0, &[1000])),
+                            (1, 0, coinbase_effects(claimed_payout as u64, 0)),
+                        ],
+                        &[],
+                    );
+                    let data = TransactionData::<Authorized>::from_bytes(
+                        TransactionBytes::read(&wire[..]).unwrap(),
+                        BranchId::Nu8,
+                    )
+                    .unwrap();
+                    if claimed_payout == 1000 {
+                        data.check_v7_consensus_rules().unwrap();
+                    } else {
+                        check_both(data, V7ConsensusError::TransparentDeltaMismatch);
+                    }
+                }
+            }
+        }
+
         #[test]
         fn output_only_transparent_delta_is_checked_locally() {
             for claimed_payout in [999, 1001] {
@@ -5254,7 +5534,10 @@ mod zip248_tests {
             assert!(matches!(
                 validate(&bytes),
                 Err(V7ValidationError::Consensus(
-                    V7ConsensusError::CoinbaseTransparentInputs { tx_in_count: 1 }
+                    V7ConsensusError::CoinbaseTransparentInputs {
+                        tx_in_count: 1,
+                        pq_in_count: 0
+                    }
                 ))
             ));
         }

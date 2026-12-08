@@ -291,13 +291,15 @@ fn check_coinbase_restrictions(body: &V7TransactionBodyBytes) -> Result<(), V7Va
         return Ok(());
     }
 
-    if let Some(transparent) = body.transparent() {
-        let tx_in_count = transparent.inputs().len();
-        if tx_in_count > 0 {
-            return Err(V7ValidationError::Consensus(
-                crate::transaction::V7ConsensusError::CoinbaseTransparentInputs { tx_in_count },
-            ));
-        }
+    if let Some(transparent) = body.transparent()
+        && transparent.has_inputs()
+    {
+        return Err(V7ValidationError::Consensus(
+            crate::transaction::V7ConsensusError::CoinbaseTransparentInputs {
+                tx_in_count: transparent.inputs().len(),
+                pq_in_count: transparent.pq_inputs().len(),
+            },
+        ));
     }
 
     if let Some(sapling) = body.sapling() {

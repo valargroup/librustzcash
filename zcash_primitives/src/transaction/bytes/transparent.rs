@@ -19,7 +19,7 @@
 
 use alloc::vec::Vec;
 use corez::io::{self, Read, Write};
-use zcash_encoding::Vector;
+use zcash_encoding::{CompactSize, Vector};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::script;
 
@@ -32,11 +32,26 @@ use ::transparent::{
 };
 
 use super::read_vector;
+use crate::transaction::zip248::MAX_INPUT_COUNT;
 
 use {
     super::{read_array, read_fixed},
     crate::encoding::{ReadBytesExt, WriteBytesExt},
 };
+
+/// Reads a legacy or PQ input list: its CompactSize count, then its entries.
+///
+/// Returns an error before reading any entry if the count exceeds [`MAX_INPUT_COUNT`].
+fn read_input_list<R: Read>(reader: &mut R) -> io::Result<Vec<TransparentInputEffectingBytes>> {
+    let count: usize = CompactSize::read_t(&mut *reader)?;
+    if count > MAX_INPUT_COUNT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transparent input list has more than 65,536 entries",
+        ));
+    }
+    read_array(reader, count, |r| TransparentInputEffectingBytes::read(r))
+}
 
 /// The size in bytes of a transparent prevout index.
 const PREVOUT_INDEX_BYTE_SIZE: usize = 4;
@@ -814,9 +829,9 @@ impl TransparentEffectsBytes {
     /// belong to the enclosing bundle map and are left unread.
     /// Returns an error if all four input and output sequences are empty.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let inputs = read_vector(&mut reader, |r| TransparentInputEffectingBytes::read(r))?;
+        let inputs = read_input_list(&mut reader)?;
         let outputs = read_vector(&mut reader, |r| TransparentOutputBytes::read(r))?;
-        let pq_inputs = read_vector(&mut reader, |r| TransparentInputEffectingBytes::read(r))?;
+        let pq_inputs = read_input_list(&mut reader)?;
         let pq_outputs = read_vector(&mut reader, |r| PqOutputBytes::read(r))?;
         let effects = Self::from_parts_with_pq(inputs, outputs, pq_inputs, pq_outputs);
         let lock_time = if effects.has_inputs() {
@@ -1951,6 +1966,34 @@ mod tests {
             effects.len(),
             2 + 2 + VALUE_BYTE_SIZE + 2 + PQ_COMMITMENT_LEN
         );
+    }
+
+    #[test]
+    fn v7_input_lists_are_capped_at_decode() {
+        use alloc::string::ToString;
+
+        let error = |encoded: Vec<u8>| {
+            TransparentEffectsBytes::read(&encoded[..])
+                .unwrap_err()
+                .to_string()
+        };
+        let count = |n: usize| {
+            let mut buf = Vec::new();
+            CompactSize::write(&mut buf, n).unwrap();
+            buf
+        };
+        let cap = MAX_INPUT_COUNT;
+        let too_many = "transparent input list has more than 65,536 entries";
+        // The legacy count, and the PQ count after empty legacy lists. Neither list's
+        // entries follow its count.
+        let legacy = |n: usize| count(n);
+        let pq = |n: usize| [&[0x00, 0x00][..], &count(n)].concat();
+        let lists: [&dyn Fn(usize) -> Vec<u8>; 2] = [&legacy, &pq];
+        for list in lists {
+            assert_eq!(error(list(cap + 1)), too_many);
+            // A count at the cap passes the cap and fails on the missing entries.
+            assert_ne!(error(list(cap)), too_many);
+        }
     }
 
     #[test]
