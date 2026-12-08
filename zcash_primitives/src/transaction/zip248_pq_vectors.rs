@@ -227,6 +227,8 @@ fn pq_signature_digest_matches_a_handwritten_preimage() {
         preimage.extend_from_slice(&vector.txid);
         preimage.extend_from_slice(&h(b"ZTxTrAmountsHash", &1000i64.to_le_bytes()));
         preimage.extend_from_slice(&h(b"ZTxTrScriptsHash", &[0x01, 0x51]));
+        // S.4b: every spent PQ output, in PQ input order.
+        preimage.extend_from_slice(&h(b"ZTxPqSpentOutHsh", &vector.pq_spent_outputs.concat()));
         // S.5 and S.6: the transparent bundle (0, 0).
         preimage.extend_from_slice(&[0x00, 0x00]);
         // P.1 to P.8.
@@ -239,6 +241,70 @@ fn pq_signature_digest_matches_a_handwritten_preimage() {
         assert_eq!(
             digest(&prepared, vector, &alloc::format!("pq {index}")),
             sighash(&preimage)
+        );
+    }
+}
+
+/// S.4b commits every signature, legacy or PQ, to every spent PQ output. Another value
+/// or commitment for one spent PQ output, or the values of two swapped, changes every
+/// digest, which a txid that pins only their total cannot do.
+#[test]
+fn every_signature_digest_commits_to_the_spent_pq_outputs() {
+    let vector = &corpus::TEST_VECTORS[1];
+    assert_eq!(vector.name, "MIXED");
+    let coins: Vec<_> = vector.pq_spent_outputs.iter().map(pq_coin).collect();
+    let (first, second) = (coins[0], coins[1]);
+    let honest = prepare(vector);
+    for changed in [
+        vec![
+            PqTxOut::new(
+                (first.value() + Zatoshis::const_from_u64(1)).unwrap(),
+                first.format(),
+                first.scheme(),
+                *first.commitment(),
+            ),
+            second,
+        ],
+        vec![
+            PqTxOut::new(
+                first.value(),
+                first.format(),
+                first.scheme(),
+                [0x55; PQ_COMMITMENT_LEN],
+            ),
+            second,
+        ],
+        vec![
+            PqTxOut::new(
+                second.value(),
+                first.format(),
+                first.scheme(),
+                *first.commitment(),
+            ),
+            PqTxOut::new(
+                first.value(),
+                second.format(),
+                second.scheme(),
+                *second.commitment(),
+            ),
+        ],
+    ] {
+        let dishonest = prepare_with(vector, changed);
+        for label in labels(vector) {
+            assert_ne!(
+                digest(&dishonest, vector, label),
+                digest(&honest, vector, label),
+                "{label}"
+            );
+        }
+        // A shielded signer commits to the spent PQ outputs too.
+        assert_ne!(
+            dishonest
+                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                .as_ref(),
+            honest
+                .signature_hash(&SignableInput::V7(V7SignatureContext::SaplingBinding))
+                .as_ref(),
         );
     }
 }

@@ -40,9 +40,10 @@ pub enum SignableInput<'a> {
 
 /// The bundle-defined context of a [ZIP 248 variant 0] signature.
 ///
-/// Every variant 0 signature commits to the whole transaction and to the amounts and
-/// `scriptPubKey`s of all transparent inputs; the context additionally identifies the
-/// signature's position within its bundle. Binding signatures have an empty context.
+/// Every variant 0 signature commits to the whole transaction, to the amounts and
+/// `scriptPubKey`s of all legacy transparent inputs, and to the outputs that all
+/// post-quantum (PQ) inputs spend; the context additionally identifies the signature's
+/// position within its bundle. Binding signatures have an empty context.
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
 #[derive(Debug)]

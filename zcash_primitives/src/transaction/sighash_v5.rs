@@ -18,7 +18,7 @@ use crate::{
     transaction::{
         Authorization, TransactionData, TransparentDigests, TxVersion, Zip244Digests,
         coinbase::transparent_bundle_is_coinbase,
-        components::transparent::{write_outpoint, write_script},
+        components::transparent::{write_outpoint, write_pq_output, write_script},
         sighash::SignableInput,
         txid::{
             ZCASH_TRANSPARENT_HASH_PERSONALIZATION, hash_transparent_txid_data, to_hash,
@@ -31,6 +31,7 @@ use crate::{
 const ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION: &[u8; 16] = b"Zcash___TxInHash";
 const ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxTrAmountsHash";
 const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
+const ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
@@ -42,12 +43,26 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// [ZIP 244]: https://zips.z.cash/zip-0244#s-2c-amounts-sig-digest
 ///
 /// For version 7 this also holds the post-quantum (PQ) outputs that the PQ inputs spend,
-/// which PQ signature contexts include.
+/// which PQ signature contexts include, and their digest, which every signature commits
+/// to.
 #[derive(Clone, Debug)]
 pub(crate) struct TransparentInputsDigests {
     amounts: Blake2bHash,
     scripts: Blake2bHash,
     pq_spent_outputs: Vec<PqTxOut<Zatoshis>>,
+    pq_spent_outputs_digest: Blake2bHash,
+}
+
+/// Computes [ZIP 248 §S.4b]: the spent PQ outputs, in PQ input order, without a count
+/// prefix.
+///
+/// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq_spent_outputs_digest
+fn pq_spent_outputs_digest(pq_spent_outputs: &[PqTxOut<Zatoshis>]) -> Blake2bHash {
+    let mut h = hasher(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION);
+    for output in pq_spent_outputs {
+        write_pq_output(&mut h, output).expect("writing to a hasher is infallible");
+    }
+    h.finalize()
 }
 
 impl TransparentInputsDigests {
@@ -112,6 +127,7 @@ impl TransparentInputsDigests {
         Ok(TransparentInputsDigests {
             amounts: amounts.finalize(),
             scripts: scripts.finalize(),
+            pq_spent_outputs_digest: pq_spent_outputs_digest(&pq_spent_outputs),
             pq_spent_outputs,
         })
     }
@@ -148,6 +164,7 @@ impl TransparentInputsDigests {
             amounts: hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION).finalize(),
             scripts: hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
             pq_spent_outputs: Vec::new(),
+            pq_spent_outputs_digest: pq_spent_outputs_digest(&[]),
         }
     }
 
@@ -168,6 +185,13 @@ impl TransparentInputsDigests {
     /// Returns the PQ outputs that the PQ inputs spend, in PQ input order.
     pub(crate) fn pq_spent_outputs(&self) -> &[PqTxOut<Zatoshis>] {
         &self.pq_spent_outputs
+    }
+
+    /// Returns [ZIP 248 §S.4b] PQ spent outputs digest.
+    ///
+    /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq_spent_outputs_digest
+    pub(crate) fn pq_spent_outputs_digest(&self) -> &Blake2bHash {
+        &self.pq_spent_outputs_digest
     }
 }
 

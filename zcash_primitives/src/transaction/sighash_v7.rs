@@ -49,17 +49,20 @@ fn write_compact_size<W: Write>(writer: W, value: u64) -> corez::io::Result<()> 
 /// Computes a [ZIP 248 variant 0] signature digest.
 ///
 /// The preimage is `sighashVariant || txid_digest || amounts_sig_digest ||
-/// scriptpubkeys_sig_digest || compactSize(bundleType) || compactSize(bundleVariant) ||
-/// signature_context`, hashed under the `ZcashSigHash_v7_` personalization. The
-/// signature context is the final field, with no length prefix.
+/// scriptpubkeys_sig_digest || pq_spent_outputs_digest || compactSize(bundleType) ||
+/// compactSize(bundleVariant) || signature_context`, hashed under the
+/// `ZcashSigHash_v7_` personalization. The signature context is the final field, with no
+/// length prefix.
 ///
 /// `context` selects the bundle, the signing position within it and the context bytes;
 /// see [`V7SignatureContext`]. `txid_digest` is the cached [ZIP 248 §S.2] digest.
-/// `inputs_digests` are the [ZIP 248 §S.3] and [§S.4]
+/// `inputs_digests` are the [ZIP 248 §S.3], [§S.4] and [§S.4b]
 /// digests of every transparent input of the transaction, which every signature
 /// commits to regardless of its bundle, including the personalized empty-list hashes
-/// when the transaction has no transparent inputs. They also hold the post-quantum (PQ)
-/// outputs that the PQ inputs spend.
+/// when the transaction has no transparent inputs. S.4b commits to the post-quantum
+/// (PQ) outputs that the PQ inputs spend, which `inputs_digests` also holds. Without
+/// it, a host could describe the spent PQ outputs differently to two signers whose
+/// descriptions have the same total value, and get valid signatures from both.
 ///
 /// A PQ input's signature context is the `ZTxPqSigContext_` tag (P.1), the input's
 /// previous output (P.2), the value, format, scheme and commitment of the PQ output it
@@ -70,6 +73,7 @@ fn write_compact_size<W: Write>(writer: W, value: u64) -> corez::io::Result<()> 
 /// [ZIP 248 §S.2]: https://zips.z.cash/zip-0248#s-2-txid_digest
 /// [ZIP 248 §S.3]: https://zips.z.cash/zip-0248#s-3-amounts_sig_digest
 /// [§S.4]: https://zips.z.cash/zip-0248#s-4-scriptpubkeys_sig_digest
+/// [§S.4b]: https://zips.z.cash/zip-0248#s-4b-pq_spent_outputs_digest
 pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
     tx: &TransactionData<A>,
     context: &V7SignatureContext<'_>,
@@ -84,6 +88,8 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
     h.write_all(inputs_digests.amounts().as_bytes())
         .expect("writing to a hasher is infallible");
     h.write_all(inputs_digests.scripts().as_bytes())
+        .expect("writing to a hasher is infallible");
+    h.write_all(inputs_digests.pq_spent_outputs_digest().as_bytes())
         .expect("writing to a hasher is infallible");
 
     // S.5 and S.6.

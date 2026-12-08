@@ -1,12 +1,16 @@
 # ZIP 248 digest fixtures
 
 These offline fixtures are generated from `zcash-test-vectors` revision
-`6c2b7b7d45b2810f41c065840857f035fd74f73f`, with its local branch identifier
+`14c33fc9189f30e44305bdec52c0654dda2b372c`, with its local branch identifier
 overridden by the assigned NU8 identifier `0x42E13092`. That revision adds the
 post-quantum (PQ) transparent lists to the generators of revision
 `9442c6032b8693671c531b20ecddf5bbbbf4c43b`:
 
 https://github.com/nullcopy/zcash-test-vectors/tree/9442c6032b8693671c531b20ecddf5bbbbf4c43b
+
+Revision `14c33fc` is on valargroup's fork of `zcash-test-vectors`:
+
+https://github.com/valargroup/zcash-test-vectors/tree/14c33fc9189f30e44305bdec52c0654dda2b372c
 
 With that revision checked out separately, regenerate from the librustzcash
 repository root using Python 3 and `rustfmt`:
@@ -56,7 +60,7 @@ PY
 inspect a librustzcash checkout. Ordinary Rust tests require neither Python nor
 network access. Rust digest bytes are in raw order, not reversed txid display order.
 
-`zip_0248.rs` contains 169 named digest nodes. Its frozen expectations include
+`zip_0248.rs` contains 170 named digest nodes. Its frozen expectations include
 the 42 constants and directional/multi-element preimages listed below.
 `zip_0248_zakura.rs` retains five adapted transactions, prevout amounts/scripts
 and all 24 signature contexts/digests. The unmodified original answers and
@@ -72,7 +76,8 @@ The PQ transparent lists and their digests follow
 [zcash/zips#1518 at revision `0a150a665ae03131999416af4b74490a6a3b7f04`](https://github.com/zcash/zips/blob/0a150a665ae03131999416af4b74490a6a3b7f04/zips/zip-0248.rst).
 The common header has four fields. Lock time is encoded and committed in
 transparent effecting data, after the PQ lists, exactly when legacy or PQ
-transparent inputs are present.
+transparent inputs are present. Every variant 0 signature digest includes S.4b,
+the digest of the spent PQ outputs, after S.4.
 Coinbase effects commit the CompactSize deposit count followed by each
 CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
@@ -178,8 +183,9 @@ for its unmodified Python oracle.
 The adaptation substitutes the provisional version group ID and assigned NU8
 branch ID, appends empty PQ lists to transparent effects, moves lock time from
 the header into transparent effects after them iff inputs exist, commits the
-empty PQ effects and authorizing data digests, and uses `ZTxIdHeadersH_v7`
-and `ZTxIdTranspaH_v7`. It translates the scalar coinbase deposit into the
+empty PQ effects and authorizing data digests, includes S.4b for no spent PQ
+outputs in every signature digest, and uses `ZTxIdHeadersH_v7` and
+`ZTxIdTranspaH_v7`. It translates the scalar coinbase deposit into the
 lockbox deposit map described above. All other payloads, deltas, authorization
 bytes, previous outputs and signature positions are preserved. Frozen
 proofs/signatures are not valid; these fixtures do not establish proof validity
@@ -228,5 +234,7 @@ PQ input and output counts.
 
 Each vector also lists the outputs that its legacy and PQ inputs spend and the
 signature digest of every input. The companion computes those digests with its
-own S.1–S.7 from the reference txid; a PQ input's S.7 is P.1–P.8 of
-zcash/zips#1518. `pq_vectors_match_every_signature_digest` checks all seven.
+own S.1–S.7, S.4b included, from the reference txid; a PQ input's S.7 is P.1–P.8
+of zcash/zips#1518. Generation checks that they equal the reference's pinned
+signature digests and its oracle's. `pq_vectors_match_every_signature_digest`
+checks all seven.

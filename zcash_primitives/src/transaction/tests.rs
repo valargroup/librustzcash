@@ -2447,9 +2447,28 @@ mod v7_signature_digest_vectors {
     const SEQUENCE: [u32; 2] = [0x0102_0304, 0xffff_ffff];
     /// The personalization of every variant 0 signature digest.
     const PERSONAL: &[u8; 16] = b"ZcashSigHash_v7_";
-    /// The digest prefix length: S.1 through S.6, with one-byte encodings of the bundle
-    /// type and variant.
-    const PREFIX_LEN: usize = 1 + 32 + 32 + 32 + 1 + 1;
+    /// The digest prefix length: S.1 through S.6, with S.4b and one-byte encodings of the
+    /// bundle type and variant.
+    const PREFIX_LEN: usize = 1 + 32 + 32 + 32 + 32 + 1 + 1;
+
+    /// [ZIP 248 §S.4b] for a transaction without post-quantum inputs: the digest of no
+    /// spent post-quantum outputs.
+    ///
+    /// [ZIP 248 §S.4b]: https://zips.z.cash/zip-0248#s-4b-pq_spent_outputs_digest
+    fn no_pq_spent_outputs() -> [u8; 32] {
+        let digest: [u8; 32] = Params::new()
+            .hash_length(32)
+            .personal(b"ZTxPqSpentOutHsh")
+            .hash(&[])
+            .as_bytes()
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            hex::encode(digest),
+            crate::transaction::zip248_vectors::hex("empty-pq-lists.pq-spent-outputs"),
+        );
+        digest
+    }
 
     fn scripts() -> [Script; 2] {
         let mut script_1 = SCRIPT[1].to_vec();
@@ -2681,6 +2700,8 @@ mod v7_signature_digest_vectors {
         preimage.extend_from_slice(amounts);
         // S.4
         preimage.extend_from_slice(scripts);
+        // S.4b. These transactions have no post-quantum inputs.
+        preimage.extend_from_slice(&no_pq_spent_outputs());
         // S.5 and S.6, each `0` as a one-byte compactSize.
         preimage.push(bundle_type);
         preimage.push(0x00);
