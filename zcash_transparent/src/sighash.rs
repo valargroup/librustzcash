@@ -276,6 +276,8 @@ mod tests {
         let bundle: Bundle<EffectsOnly, u64> = Bundle {
             vin: vec![TxIn::from_parts(OutPoint::fake(), (), u32::MAX)],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: EffectsOnly,
         };
         let script = Script::default();

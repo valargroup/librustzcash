@@ -1,8 +1,10 @@
 # ZIP 248 digest fixtures
 
 These offline fixtures are generated from `zcash-test-vectors` revision
-`9442c6032b8693671c531b20ecddf5bbbbf4c43b`, with its local branch identifier
-overridden by the assigned NU8 identifier `0x42E13092`:
+`b9b45b3619205e28240f1c554c060bf255bd5f97`, with its local branch identifier
+overridden by the assigned NU8 identifier `0x42E13092`. That revision adds the
+post-quantum (PQ) transparent lists to the generators of revision
+`9442c6032b8693671c531b20ecddf5bbbbf4c43b`:
 
 https://github.com/nullcopy/zcash-test-vectors/tree/9442c6032b8693671c531b20ecddf5bbbbf4c43b
 
@@ -16,14 +18,14 @@ import io
 from pathlib import Path
 import subprocess
 import sys
-from zcash_test_vectors import zip_0248 as fixed, zip_0248_zakura as zakura
+from zcash_test_vectors import zip_0248 as fixed, zip_0248_pq as pq, zip_0248_zakura as zakura
 
 # Check the generator's original frozen answers before changing the branch ID.
 fixed.checked_nodes(fixed.generate())
 fixed.BRANCH_ID = zakura.BRANCH_ID = 0x42E13092
 sys.argv = ['regenerate', '-t', 'rust']
 out = Path('zcash_primitives/src/transaction/tests/data/zip_0248')
-for name in ['zip_0248', 'zip_0248_zakura']:
+for name in ['zip_0248', 'zip_0248_zakura', 'zip_0248_pq']:
     stream = io.StringIO()
     with contextlib.redirect_stdout(stream):
         if name == 'zip_0248':
@@ -37,8 +39,10 @@ for name in ['zip_0248', 'zip_0248_zakura']:
                 (('name', "&'static str"), ('digest', '[u8; 32]')),
                 sorted(nodes, key=lambda node: node['name']),
             )
-        else:
+        elif name == 'zip_0248_zakura':
             zakura.main()
+        else:
+            pq.main()
     formatted = subprocess.run(
         ['rustfmt', '--edition', '2021'], input=stream.getvalue(),
         text=True, check=True, capture_output=True,
@@ -52,7 +56,7 @@ PY
 inspect a librustzcash checkout. Ordinary Rust tests require neither Python nor
 network access. Rust digest bytes are in raw order, not reversed txid display order.
 
-`zip_0248.rs` contains 151 named digest nodes. Its frozen expectations include
+`zip_0248.rs` contains 169 named digest nodes. Its frozen expectations include
 the 42 constants and directional/multi-element preimages listed below.
 `zip_0248_zakura.rs` retains five adapted transactions, prevout amounts/scripts
 and all 24 signature contexts/digests. The unmodified original answers and
@@ -64,8 +68,11 @@ and Apache-2.0 license cover the Zakura-derived fixture material.
 
 The digest algorithms and field encodings follow
 [ZIP 248 at revision `d9a4404fa35331f41c07dba34a0cd7aabad74dc2`](https://raw.githubusercontent.com/zcash/zips/d9a4404fa35331f41c07dba34a0cd7aabad74dc2/zips/zip-0248.rst).
+The PQ transparent lists and their digests follow
+[zcash/zips#1518 at revision `0a150a665ae03131999416af4b74490a6a3b7f04`](https://github.com/zcash/zips/blob/0a150a665ae03131999416af4b74490a6a3b7f04/zips/zip-0248.rst).
 The common header has four fields. Lock time is encoded and committed in
-transparent effecting data exactly when transparent inputs are present.
+transparent effecting data, after the PQ lists, exactly when legacy or PQ
+transparent inputs are present.
 Coinbase effects commit the CompactSize deposit count followed by each
 CompactSize lockbox identifier and little-endian value, under `ZTxIdCoinbasHash`.
 The fixed coinbase inputs deposit 31,250,000 zatoshis into identifier 0.
@@ -100,6 +107,7 @@ The existing preimage tests also remain.
 | --- | --- |
 | `empty`, `fee` | `v7_empty_transaction_matches_zip248_digests`, `v7_fee_delta_matches_zip248_digests`, and their byte-layer counterparts: txid/auth and fee txid |
 | `transparent` | `transparent_effects_and_auth_match_independent_digests`: both leaves, txid, auth |
+| `transparent-pq`, `transparent-pq-only`, `empty-pq-lists` | `transparent_pq_entries_match_independent_digests`, `transparent_pq_only_matches_independent_digests`, `empty_pq_lists_match_the_independent_digest`: PQ effects digest, both leaves, txid, auth |
 | `sapling` | `sapling_effects_and_auth_match_independent_digests`: both leaves and txid; `v7_sapling_spends_digest_hashes_cv_and_rk_under_the_v6_personalization`: spends digest; the same leaf/txid constants in `sapling_effects_digest_needs_no_anchor` |
 | `orchard`, `ironwood` | `orchard_and_ironwood_effects_match_independent_digests`: both pools' leaves, txids, auth commitments |
 | `coinbase`, `coinbase-signals` | `coinbase_effects_match_independent_digest`, `multi_signal_coinbase_matches_independent_digest`: both leaves and txids |
@@ -168,8 +176,9 @@ for the original Rust vectors and
 for its unmodified Python oracle.
 
 The adaptation substitutes the provisional version group ID and assigned NU8
-branch ID, moves lock time from the
-header into transparent effects iff inputs exist, and uses `ZTxIdHeadersH_v7`
+branch ID, appends empty PQ lists to transparent effects, moves lock time from
+the header into transparent effects after them iff inputs exist, commits the
+empty PQ effects and authorizing data digests, and uses `ZTxIdHeadersH_v7`
 and `ZTxIdTranspaH_v7`. It translates the scalar coinbase deposit into the
 lockbox deposit map described above. All other payloads, deltas, authorization
 bytes, previous outputs and signature positions are preserved. Frozen
@@ -200,3 +209,19 @@ tests consume only the generated files here and have no Zakura dependency:
 ```sh
 cargo test -p zcash_primitives --all-features --lib -- zakura_vectors
 ```
+
+## Post-quantum corpus
+
+`zip_0248_pq.rs` holds five v7 transactions with legacy and PQ transparent
+entries from `zakura-core/common` revision
+`704335f47d9d1a59b2a75ecd437f2f2c35b0bc6b`. They use the current wire format,
+the assigned version group ID and the assigned NU8 branch ID, so they need no
+adaptation. The generator verifies SHA-256
+`710b66a2104c3d61899475b5809394433561932b2d125315d41c8d9809d0b65f`
+for the original Rust vectors and
+`228a3309b73fa6b7506fd3a0188ee62fa0cfafb56706dbb10d22224cd1aecab2`
+for the unmodified Python oracle. It recomputes each identifier and
+authorizing data commitment with that oracle before it emits them.
+`zip248_pq_vectors::pq_vectors_match_byte_and_typed_digests` checks the wire
+round trip, both digests through the byte and typed layers, and the legacy and
+PQ input and output counts.

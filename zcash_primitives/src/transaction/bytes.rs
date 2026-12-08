@@ -77,7 +77,7 @@ pub use self::{
     orchard::{OrchardSignatureBytes, V7OrchardAuthBytes, V7OrchardBundleBytes},
     sapling::{SaplingSignatureBytes, SighashInfoBytes, V7SaplingAuthBytes, V7SaplingBundleBytes},
     transparent::{
-        TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
+        PqOutputBytes, TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
         TransparentInputAuthBytes, TransparentInputEffectingBytes, TransparentSighashInfoBytes,
     },
     v7::{

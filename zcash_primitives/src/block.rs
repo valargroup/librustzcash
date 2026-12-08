@@ -707,6 +707,8 @@ mod tests {
             Bundle {
                 vin: vec![],
                 vout: vec![TxOut::new(TEST_OUTPUT_VALUE, Script::default())],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: TransparentAuthorized,
             }
         }

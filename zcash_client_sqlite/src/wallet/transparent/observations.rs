@@ -762,6 +762,8 @@ pub(crate) mod tests {
         let bundle = Bundle::<TransparentAuthorized, Zatoshis> {
             vin,
             vout,
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: TransparentAuthorized,
         };
 

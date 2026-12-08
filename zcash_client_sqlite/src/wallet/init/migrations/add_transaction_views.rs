@@ -428,6 +428,8 @@ mod tests {
                     Zatoshis::const_from_u64(1100000000),
                     Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }),
             None,

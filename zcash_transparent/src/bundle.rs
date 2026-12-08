@@ -44,14 +44,22 @@ impl MapAuth<Authorized, Authorized> for () {
     }
 }
 
-/// The transparent part of a transaction: its inputs, its outputs, and the authorizing
-/// data `A`.
+/// The transparent part of a transaction: its legacy inputs and outputs, its
+/// post-quantum (PQ) inputs and outputs, and the authorizing data `A`.
+///
+/// Only a version 7 transaction can carry PQ inputs and outputs. Legacy and PQ outputs
+/// share one outpoint space: legacy output `i` has index `i`, and PQ output `j` has index
+/// `vout.len() + j`. See [`Bundle::pq_output_index`].
 ///
 /// `V` is the type of the value of each output; see [`TxOut`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle<A: Authorization, V> {
     pub vin: Vec<TxIn<A>>,
     pub vout: Vec<TxOut<V>>,
+    /// The PQ inputs, each of which spends a PQ coin.
+    pub pq_vin: Vec<PqTxIn<A>>,
+    /// The PQ outputs, each of which creates a PQ coin.
+    pub pq_vout: Vec<PqTxOut<V>>,
     pub authorization: A,
 }
 
@@ -71,8 +79,53 @@ impl<A: Authorization, V> Bundle<A, V> {
                 })
                 .collect(),
             vout: self.vout,
+            pq_vin: self
+                .pq_vin
+                .into_iter()
+                .map(|txin| {
+                    PqTxIn::from_parts(
+                        txin.prevout,
+                        f.map_script_sig(txin.script_sig),
+                        txin.sequence,
+                    )
+                })
+                .collect(),
+            pq_vout: self.pq_vout,
             authorization: f.map_authorization(self.authorization),
         }
+    }
+
+    /// Returns `true` if the bundle has no legacy or PQ inputs and no legacy or PQ
+    /// outputs.
+    pub fn is_empty(&self) -> bool {
+        self.vin.is_empty()
+            && self.vout.is_empty()
+            && self.pq_vin.is_empty()
+            && self.pq_vout.is_empty()
+    }
+
+    /// Returns `true` if the bundle has a legacy or a PQ input.
+    pub fn has_inputs(&self) -> bool {
+        !(self.vin.is_empty() && self.pq_vin.is_empty())
+    }
+
+    /// Returns `true` if the bundle has a PQ input or a PQ output.
+    pub fn has_pq_entries(&self) -> bool {
+        !(self.pq_vin.is_empty() && self.pq_vout.is_empty())
+    }
+
+    /// Returns the output index of PQ output `j`: the number of legacy outputs plus `j`.
+    ///
+    /// Returns `None` if the bundle has no PQ output `j`, or if the index does not fit in
+    /// an outpoint's 32 bits.
+    pub fn pq_output_index(&self, j: usize) -> Option<u32> {
+        if j >= self.pq_vout.len() {
+            return None;
+        }
+        self.vout
+            .len()
+            .checked_add(j)
+            .and_then(|index| u32::try_from(index).ok())
     }
 }
 
@@ -226,6 +279,150 @@ impl<V: Copy> TxOut<V> {
     }
 }
 
+/// The length in bytes of the commitment of a [`PqTxOut`].
+pub const PQ_COMMITMENT_LEN: usize = 32;
+
+/// The format of a [`PqTxOut`]: how its commitment is computed and which rules spend it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PqFormat(u8);
+
+impl PqFormat {
+    /// Format 0, whose commitment is the SHA-256 hash of the committed script.
+    pub const ZERO: PqFormat = PqFormat(0);
+
+    /// Constructs a format from its encoding.
+    pub const fn from_u8(value: u8) -> Self {
+        PqFormat(value)
+    }
+
+    /// Returns the encoding of this format.
+    pub const fn to_u8(self) -> u8 {
+        self.0
+    }
+}
+
+/// The signature scheme of a [`PqTxOut`], within its [`PqFormat`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PqScheme(u8);
+
+impl PqScheme {
+    /// Scheme 1 of format 0: Bonsai.
+    pub const BONSAI: PqScheme = PqScheme(1);
+
+    /// Constructs a scheme from its encoding.
+    pub const fn from_u8(value: u8) -> Self {
+        PqScheme(value)
+    }
+
+    /// Returns the encoding of this scheme.
+    pub const fn to_u8(self) -> u8 {
+        self.0
+    }
+}
+
+/// A post-quantum (PQ) transparent input: the outpoint of the PQ coin it spends, its
+/// `scriptSig`, and its sequence number.
+///
+/// A PQ input's `scriptSig` is its input script: the spend's arguments followed by the
+/// script that the spent coin's commitment commits to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PqTxIn<A: Authorization> {
+    pub(crate) prevout: OutPoint,
+    pub(crate) script_sig: A::ScriptSig,
+    pub(crate) sequence: u32,
+}
+
+impl<A: Authorization> PqTxIn<A> {
+    /// Constructs a PQ input from its constituent parts.
+    pub fn from_parts(prevout: OutPoint, script_sig: A::ScriptSig, sequence: u32) -> Self {
+        Self {
+            prevout,
+            script_sig,
+            sequence,
+        }
+    }
+
+    /// Returns the outpoint of the PQ coin that this input spends.
+    pub fn prevout(&self) -> &OutPoint {
+        &self.prevout
+    }
+
+    /// Returns the input script.
+    pub fn script_sig(&self) -> &A::ScriptSig {
+        &self.script_sig
+    }
+
+    /// Returns the sequence number of the input.
+    pub fn sequence(&self) -> u32 {
+        self.sequence
+    }
+}
+
+/// A post-quantum (PQ) transparent output: a value, and the lock that a spend must
+/// satisfy, which is a format, a signature scheme within that format, and a commitment.
+///
+/// A PQ output has no script. A spend reveals the script that the commitment commits to.
+/// The same type describes the PQ coin that a PQ input spends.
+///
+/// `V` is the type of the output's value; see [`TxOut`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqTxOut<V> {
+    pub(crate) value: V,
+    pub(crate) format: PqFormat,
+    pub(crate) scheme: PqScheme,
+    pub(crate) commitment: [u8; PQ_COMMITMENT_LEN],
+}
+
+impl<V> PqTxOut<V> {
+    /// Constructs a PQ output from its constituent parts.
+    ///
+    /// This does not check that `format` and `scheme` are a pair that consensus rules
+    /// define.
+    pub fn new(
+        value: V,
+        format: PqFormat,
+        scheme: PqScheme,
+        commitment: [u8; PQ_COMMITMENT_LEN],
+    ) -> Self {
+        Self {
+            value,
+            format,
+            scheme,
+            commitment,
+        }
+    }
+
+    /// Returns the format of the output.
+    pub fn format(&self) -> PqFormat {
+        self.format
+    }
+
+    /// Returns the signature scheme of the output, within its format.
+    pub fn scheme(&self) -> PqScheme {
+        self.scheme
+    }
+
+    /// Returns the commitment to the script that a spend must reveal and satisfy.
+    pub fn commitment(&self) -> &[u8; PQ_COMMITMENT_LEN] {
+        &self.commitment
+    }
+
+    /// Returns `true` if consensus rules define the output's format and scheme pair.
+    ///
+    /// The only defined pair is [`PqFormat::ZERO`] with [`PqScheme::BONSAI`]. A
+    /// transaction with an output of any other pair is invalid.
+    pub fn has_defined_lock(&self) -> bool {
+        self.format == PqFormat::ZERO && self.scheme == PqScheme::BONSAI
+    }
+}
+
+impl<V: Copy> PqTxOut<V> {
+    /// Returns the value of this output.
+    pub fn value(&self) -> V {
+        self.value
+    }
+}
+
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
     use proptest::collection::vec;
@@ -235,7 +432,7 @@ pub mod testing {
 
     use crate::address::Script;
 
-    use super::{Authorized, Bundle, OutPoint, TxIn, TxOut};
+    use super::{Authorized, Bundle, OutPoint, PqFormat, PqScheme, PqTxIn, PqTxOut, TxIn, TxOut};
 
     pub const VALID_OPCODES: [u8; 8] = [
         0x00, // OP_0,
@@ -286,6 +483,9 @@ pub mod testing {
 
     /// Generates an arbitrary authorized bundle whose output values are drawn from
     /// `arb_value`, or `None` if the generated bundle would be empty.
+    ///
+    /// The bundle has no post-quantum inputs or outputs, so it fits every transaction
+    /// version. See [`arb_bundle_with_pq`].
     pub fn arb_bundle<V: core::fmt::Debug>(
         arb_value: impl Strategy<Value = V>,
     ) -> impl Strategy<Value = Option<Bundle<Authorized, V>>> {
@@ -296,17 +496,75 @@ pub mod testing {
                 Some(Bundle {
                     vin,
                     vout,
+                    pq_vin: vec![],
+                    pq_vout: vec![],
                     authorization: Authorized,
                 })
             }
         })
     }
+
+    prop_compose! {
+        /// Generates an arbitrary post-quantum input.
+        pub fn arb_pq_txin()(
+            prevout in arb_outpoint(),
+            script_sig in arb_script_sig(),
+            sequence in any::<u32>()
+        ) -> PqTxIn<Authorized> {
+            PqTxIn::from_parts(prevout, script_sig, sequence)
+        }
+    }
+
+    /// Generates an arbitrary post-quantum output of format 0 and scheme Bonsai, the only
+    /// pair that consensus rules define, whose value is drawn from `arb_value`.
+    pub fn arb_pq_txout<V: core::fmt::Debug>(
+        arb_value: impl Strategy<Value = V>,
+    ) -> impl Strategy<Value = PqTxOut<V>> {
+        (arb_value, prop::array::uniform32(any::<u8>())).prop_map(|(value, commitment)| {
+            PqTxOut::new(value, PqFormat::ZERO, PqScheme::BONSAI, commitment)
+        })
+    }
+
+    /// Generates an arbitrary authorized bundle with legacy and post-quantum inputs and
+    /// outputs, whose output values are drawn from `arb_value`, or `None` if the generated
+    /// bundle would be empty.
+    ///
+    /// Only a version 7 transaction can carry post-quantum inputs and outputs.
+    pub fn arb_bundle_with_pq<V: core::fmt::Debug + 'static>(
+        arb_value: impl Strategy<Value = V> + 'static,
+    ) -> impl Strategy<Value = Option<Bundle<Authorized, V>>> {
+        let arb_value = arb_value.boxed();
+        (
+            vec(arb_txin(), 0..10),
+            vec(arb_txout(arb_value.clone()), 0..10),
+            vec(arb_pq_txin(), 0..4),
+            vec(arb_pq_txout(arb_value), 0..4),
+        )
+            .prop_map(|(vin, vout, pq_vin, pq_vout)| {
+                let bundle = Bundle {
+                    vin,
+                    vout,
+                    pq_vin,
+                    pq_vout,
+                    authorization: Authorized,
+                };
+                (!bundle.is_empty()).then_some(bundle)
+            })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::OutPoint;
-    use crate::{address::TransparentAddress, builder::TransparentBuilder};
+    use zcash_script::script;
+
+    use super::{
+        Authorization, Authorized, Bundle, MapAuth, OutPoint, PQ_COMMITMENT_LEN, PqFormat,
+        PqScheme, PqTxIn, PqTxOut, TxOut,
+    };
+    use crate::{
+        address::{Script, TransparentAddress},
+        builder::TransparentBuilder,
+    };
 
     /// A value type that implements nothing but `Debug`.
     #[derive(Debug)]
@@ -354,5 +612,90 @@ mod tests {
                 "00".repeat(MIDDLE_TXID_BYTES)
             )
         );
+    }
+
+    /// A bundle with `legacy_outputs` legacy outputs, `pq_outputs` PQ outputs and one PQ
+    /// input.
+    fn pq_bundle(legacy_outputs: usize, pq_outputs: usize) -> Bundle<Authorized, u64> {
+        Bundle {
+            vin: vec![],
+            vout: vec![TxOut::new(1, Script::default()); legacy_outputs],
+            pq_vin: vec![PqTxIn::from_parts(
+                OutPoint::fake(),
+                Script(script::Code(vec![0x51])),
+                u32::MAX,
+            )],
+            pq_vout: vec![
+                PqTxOut::new(2, PqFormat::ZERO, PqScheme::BONSAI, [3; PQ_COMMITMENT_LEN]);
+                pq_outputs
+            ],
+            authorization: Authorized,
+        }
+    }
+
+    #[test]
+    fn pq_outputs_are_numbered_after_the_legacy_outputs() {
+        let bundle = pq_bundle(3, 2);
+        assert_eq!(bundle.pq_output_index(0), Some(3));
+        assert_eq!(bundle.pq_output_index(1), Some(4));
+        assert_eq!(bundle.pq_output_index(2), None);
+
+        let pq_only = pq_bundle(0, 1);
+        assert_eq!(pq_only.pq_output_index(0), Some(0));
+        assert_eq!(pq_only.pq_output_index(1), None);
+    }
+
+    #[test]
+    fn emptiness_and_inputs_count_both_kinds() {
+        let bundle = pq_bundle(0, 0);
+        assert!(!bundle.is_empty());
+        assert!(bundle.has_inputs());
+        assert!(bundle.has_pq_entries());
+
+        let outputs_only = Bundle::<Authorized, u64> {
+            pq_vin: vec![],
+            ..pq_bundle(0, 1)
+        };
+        assert!(!outputs_only.is_empty());
+        assert!(!outputs_only.has_inputs());
+        assert!(outputs_only.has_pq_entries());
+
+        let empty = Bundle::<Authorized, u64> {
+            pq_vout: vec![],
+            ..outputs_only
+        };
+        assert!(empty.is_empty());
+        assert!(!empty.has_pq_entries());
+    }
+
+    /// Maps every `scriptSig` to its length.
+    struct ScriptLengths;
+
+    /// An authorization state whose `scriptSig` is a length.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Lengths;
+
+    impl Authorization for Lengths {
+        type ScriptSig = usize;
+    }
+
+    impl MapAuth<Authorized, Lengths> for ScriptLengths {
+        fn map_script_sig(&self, s: Script) -> usize {
+            s.0.0.len()
+        }
+
+        fn map_authorization(&self, _: Authorized) -> Lengths {
+            Lengths
+        }
+    }
+
+    #[test]
+    fn mapping_the_authorization_maps_pq_script_sigs() {
+        let bundle = pq_bundle(1, 1).map_authorization(ScriptLengths);
+        assert_eq!(bundle.pq_vin.len(), 1);
+        assert_eq!(*bundle.pq_vin[0].script_sig(), 1);
+        assert_eq!(bundle.pq_vin[0].prevout(), &OutPoint::fake());
+        assert_eq!(bundle.pq_vin[0].sequence(), u32::MAX);
+        assert_eq!(bundle.pq_vout.len(), 1);
     }
 }

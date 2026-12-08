@@ -255,8 +255,12 @@ fn check_required_effects(body: &V7TransactionBodyBytes) -> Result<(), V7Validat
 fn check_required_auth(body: &V7TransactionBodyBytes) -> Result<(), V7ValidationError> {
     if let Some(transparent) = body.transparent() {
         let tx_in_count = transparent.inputs().len();
-        if tx_in_count > 0 && body.transparent_auth().is_none() {
-            return Err(V7ValidationError::MissingTransparentAuth { tx_in_count });
+        let pq_in_count = transparent.pq_inputs().len();
+        if transparent.has_inputs() && body.transparent_auth().is_none() {
+            return Err(V7ValidationError::MissingTransparentAuth {
+                tx_in_count,
+                pq_in_count,
+            });
         }
     }
     if body.sapling().is_some() && body.sapling_auth().is_none() {

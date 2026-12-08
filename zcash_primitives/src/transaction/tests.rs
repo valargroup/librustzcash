@@ -16,7 +16,7 @@ use {
     },
     ::transparent::{
         address::Script,
-        bundle::TxIn,
+        bundle::{PqTxIn, TxIn},
         sighash::{SighashType, TransparentAuthorizingContext},
     },
     alloc::vec::Vec,
@@ -314,6 +314,8 @@ fn legacy_v1_to_v3_read_roundtrip() {
             Zatoshis::from_u64(1000).unwrap(),
             Script::default(),
         )],
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: Authorized,
     };
 
@@ -351,11 +353,15 @@ fn legacy_v1_to_v3_read_roundtrip() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn transaction_size_excludes_absent_shielded_bundles() {
-    /// Upper bound on the in-memory size of a [`Transaction`] on 64-bit targets. Shielded
-    /// bundles are boxed, so an absent bundle costs one pointer; storing any of them
-    /// inline would exceed this bound.
+    /// Upper bound on the in-memory size of a [`Transaction`] on 64-bit targets, without
+    /// the post-quantum lists of its inline transparent bundle. Shielded bundles are
+    /// boxed, so an absent bundle costs one pointer; storing any of them inline would
+    /// exceed this bound.
     const MAX_TRANSACTION_SIZE: usize = 168;
+    /// The transparent bundle stores its post-quantum input and output lists inline.
+    const PQ_LISTS_SIZE: usize = 2 * core::mem::size_of::<Vec<()>>();
     let max_transaction_size = MAX_TRANSACTION_SIZE
+        + PQ_LISTS_SIZE
         + core::mem::size_of::<
             alloc::collections::BTreeMap<
                 crate::transaction::zip248::BundleType,
@@ -620,6 +626,8 @@ fn v7_freeze_rejects_empty_typed_transparent_bundle() {
     let empty = transparent::Bundle {
         vin: vec![],
         vout: vec![],
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: transparent::Authorized,
     };
 
@@ -1009,6 +1017,8 @@ mod v7_balance_tests {
                     u32::MAX,
                 )],
                 vout: vec![],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: transparent::Authorized,
             }),
             None,
@@ -1181,6 +1191,8 @@ fn legacy_streaming_writers_borrow_proof_and_scripts() {
                     u32::MAX,
                 )],
                 vout: vec![],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: transparent::Authorized,
             }),
             Some(test_sapling_bundle(&mut runner)),
@@ -2071,6 +2083,18 @@ pub(crate) fn with_test_transparent_auth(
                     })
                     .collect(),
                 vout: b.vout,
+                pq_vin: b
+                    .pq_vin
+                    .iter()
+                    .map(|vin| {
+                        PqTxIn::from_parts(
+                            vin.prevout().clone(),
+                            vin.script_sig().clone(),
+                            vin.sequence(),
+                        )
+                    })
+                    .collect(),
+                pq_vout: b.pq_vout,
                 authorization: TestTransparentAuth::new(input_amounts, input_scriptpubkeys),
             })
         },
@@ -2151,6 +2175,18 @@ fn zip_0244() {
                 })
                 .collect(),
             vout: b.vout.clone(),
+            pq_vin: b
+                .pq_vin
+                .iter()
+                .map(|vin| {
+                    PqTxIn::from_parts(
+                        vin.prevout().clone(),
+                        vin.script_sig().clone(),
+                        vin.sequence(),
+                    )
+                })
+                .collect(),
+            pq_vout: b.pq_vout.clone(),
             authorization: TestTransparentAuth::new(input_amounts, input_scriptpubkeys),
         });
 
@@ -2479,6 +2515,8 @@ mod v7_signature_digest_vectors {
                 Zatoshis::const_from_u64(2_500),
                 Script::default(),
             )],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: transparent::Authorized,
         };
 
@@ -3251,6 +3289,8 @@ mod zip248_tests {
                     Zatoshis::from_u64(1000).unwrap(),
                     Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }
         }
@@ -3272,6 +3312,8 @@ mod zip248_tests {
                     Zatoshis::from_u64(1000).unwrap(),
                     Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }
         }
@@ -3519,6 +3561,8 @@ mod zip248_tests {
                     Zatoshis::from_u64(84).unwrap(),
                     Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: TransparentAuthorized,
             };
             let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
@@ -3962,11 +4006,14 @@ mod zip248_tests {
         /// data, so ZIP 248 requires its `mAuthBundles` entry to be absent.
         #[test]
         fn transparent_outputs_only_reject_auth_entry_presence() {
-            // nIn = 0, then one 1000-zatoshi output with an empty script.
+            // nIn = 0, then one 1000-zatoshi output with an empty script, then
+            // pq_in_count = 0 and pq_out_count = 0.
             let mut effects = Vec::new();
             CompactSize::write(&mut effects, 0).unwrap();
             CompactSize::write(&mut effects, 1).unwrap();
             effects.extend_from_slice(&1_000u64.to_le_bytes());
+            CompactSize::write(&mut effects, 0).unwrap();
+            CompactSize::write(&mut effects, 0).unwrap();
             CompactSize::write(&mut effects, 0).unwrap();
 
             let transparent = zip248::BundleType::TRANSPARENT;
@@ -4260,6 +4307,8 @@ mod zip248_tests {
                         Zatoshis::try_from(coinbase_delta).unwrap(),
                         Script::default(),
                     )],
+                    pq_vin: vec![],
+                    pq_vout: vec![],
                     authorization: TransparentAuthorized,
                 }
             };
@@ -4532,6 +4581,9 @@ mod zip248_tests {
             CompactSize::write(&mut buf, 1).unwrap();
             buf.extend_from_slice(&1000i64.to_le_bytes());
             CompactSize::write(&mut buf, 0).unwrap();
+            // pq_in_count and pq_out_count
+            CompactSize::write(&mut buf, 0).unwrap();
+            CompactSize::write(&mut buf, 0).unwrap();
             buf
         }
 
@@ -4546,6 +4598,9 @@ mod zip248_tests {
                 buf.extend_from_slice(&1000i64.to_le_bytes());
                 CompactSize::write(&mut buf, 0).unwrap();
             }
+            // pq_in_count and pq_out_count
+            CompactSize::write(&mut buf, 0).unwrap();
+            CompactSize::write(&mut buf, 0).unwrap();
             buf.extend_from_slice(&0u32.to_le_bytes()); // lock_time
             buf
         }
@@ -4632,6 +4687,8 @@ mod zip248_tests {
                     Zatoshis::from_u64(MAX_MONEY).unwrap(),
                     Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }
         }
@@ -4798,6 +4855,8 @@ mod zip248_tests {
                     Zatoshis::const_from_u64(1000),
                     ::transparent::address::Script::default(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: ::transparent::bundle::Authorized,
             };
             let coinbase = zip248::CoinbaseBundle::from_parts(
@@ -5033,7 +5092,32 @@ mod zip248_tests {
             );
             assert!(matches!(
                 validate(&bytes),
-                Err(V7ValidationError::MissingTransparentAuth { tx_in_count: 1 })
+                Err(V7ValidationError::MissingTransparentAuth {
+                    tx_in_count: 1,
+                    pq_in_count: 0
+                })
+            ));
+        }
+
+        #[test]
+        fn missing_pq_transparent_auth_is_rejected() {
+            // One PQ input and the lock time, with no legacy entry.
+            let mut effects = Vec::new();
+            CompactSize::write(&mut effects, 0).unwrap();
+            CompactSize::write(&mut effects, 0).unwrap();
+            CompactSize::write(&mut effects, 1).unwrap();
+            effects.extend_from_slice(&[1u8; 32]);
+            effects.extend_from_slice(&2u32.to_le_bytes());
+            effects.extend_from_slice(&3u32.to_le_bytes());
+            CompactSize::write(&mut effects, 0).unwrap();
+            effects.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+            let bytes = wire_tx(BranchId::Nu8, &[], &[(0, 0, effects)], &[]);
+            assert!(matches!(
+                validate(&bytes),
+                Err(V7ValidationError::MissingTransparentAuth {
+                    tx_in_count: 0,
+                    pq_in_count: 1
+                })
             ));
         }
 
@@ -6152,6 +6236,155 @@ mod zip248_tests {
             }
         }
     }
+
+    /// Typed post-quantum (PQ) transparent entries in v7 transactions.
+    mod pq_transparent {
+        use super::super::super::{
+            Authorized, Transaction, TransactionBytes, TransactionData, TxVersion,
+            components::transparent::value_balance,
+        };
+        use alloc::vec;
+        use transparent::{
+            address::Script,
+            bundle::{
+                Authorized as TransparentAuthorized, Bundle, OutPoint, PqFormat, PqScheme, PqTxIn,
+                PqTxOut, TxIn, TxOut,
+            },
+        };
+        use zcash_protocol::{
+            consensus::{BlockHeight, BranchId},
+            value::{BalanceError, ZatBalance, Zatoshis},
+        };
+        use zcash_script::script;
+
+        /// The lock time of the fixtures below.
+        const LOCK_TIME: u32 = 2_999_990;
+
+        /// The value of the PQ coin that the PQ input spends.
+        const PQ_SPENT_VALUE: u64 = 900;
+
+        /// The value of the PQ output.
+        const PQ_OUTPUT_VALUE: u64 = 700;
+
+        fn pq_input() -> PqTxIn<TransparentAuthorized> {
+            PqTxIn::from_parts(
+                OutPoint::new([5; 32], 6),
+                Script(script::Code(vec![0x71])),
+                7,
+            )
+        }
+
+        fn pq_output() -> PqTxOut<Zatoshis> {
+            PqTxOut::new(
+                Zatoshis::const_from_u64(PQ_OUTPUT_VALUE),
+                PqFormat::ZERO,
+                PqScheme::BONSAI,
+                [0x33; 32],
+            )
+        }
+
+        /// A bundle with one PQ input and one PQ output and no legacy entry.
+        fn pq_only_bundle() -> Bundle<TransparentAuthorized, Zatoshis> {
+            Bundle {
+                vin: vec![],
+                vout: vec![],
+                pq_vin: vec![pq_input()],
+                pq_vout: vec![pq_output()],
+                authorization: TransparentAuthorized,
+            }
+        }
+
+        fn v7(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> TransactionData<Authorized> {
+            TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                LOCK_TIME,
+                BlockHeight::from(100u32),
+                Some(bundle),
+                None,
+                None,
+                None,
+            )
+        }
+
+        #[test]
+        fn pq_entries_round_trip_with_matching_byte_digests() {
+            let mut mixed = pq_only_bundle();
+            mixed.vin = vec![TxIn::from_parts(
+                OutPoint::new([1; 32], 2),
+                Script(script::Code(vec![0x51])),
+                3,
+            )];
+            mixed.vout = vec![TxOut::new(
+                Zatoshis::const_from_u64(1000),
+                Script(script::Code(vec![0x51])),
+            )];
+            let pq_outputs_only = Bundle {
+                pq_vin: vec![],
+                ..pq_only_bundle()
+            };
+            for bundle in [pq_only_bundle(), mixed, pq_outputs_only] {
+                let has_inputs = bundle.has_inputs();
+                let tx = v7(bundle).freeze().unwrap();
+                assert_eq!(tx.lock_time(), if has_inputs { LOCK_TIME } else { 0 });
+
+                let mut wire = vec![];
+                tx.write(&mut wire).unwrap();
+                let parsed = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
+                assert_eq!(parsed.transparent_bundle(), tx.transparent_bundle());
+                assert_eq!(parsed.txid(), tx.txid());
+                assert_eq!(parsed.lock_time(), tx.lock_time());
+
+                let bytes = TransactionBytes::read(&wire[..]).unwrap();
+                assert_eq!(bytes.v7_txid(&()).unwrap(), tx.txid());
+                assert_eq!(
+                    bytes.v7_auth_commitment(&()).unwrap(),
+                    tx.auth_commitment(&()).unwrap()
+                );
+            }
+        }
+
+        #[test]
+        fn pre_v7_transactions_reject_pq_entries() {
+            for (version, branch_id) in [
+                (TxVersion::V4, BranchId::Canopy),
+                (TxVersion::V5, BranchId::Nu5),
+                (TxVersion::V6, BranchId::Nu7),
+            ] {
+                let mut pq_output_only = pq_only_bundle();
+                pq_output_only.pq_vin.clear();
+                pq_output_only.vout = vec![TxOut::new(
+                    Zatoshis::const_from_u64(1000),
+                    Script(script::Code(vec![0x51])),
+                )];
+                let data = TransactionData::<Authorized>::from_parts(
+                    version,
+                    branch_id,
+                    0,
+                    BlockHeight::from(0u32),
+                    Some(pq_output_only),
+                    None,
+                    None,
+                    None,
+                );
+                assert!(data.freeze().is_err());
+            }
+        }
+
+        #[test]
+        fn value_balance_counts_pq_inputs_and_outputs() {
+            let balance = value_balance::<_, BalanceError, _>(&pq_only_bundle(), |outpoint| {
+                assert_eq!(outpoint, pq_input().prevout());
+                Ok(Some(Zatoshis::const_from_u64(PQ_SPENT_VALUE)))
+            })
+            .unwrap();
+            assert_eq!(
+                balance,
+                Some(ZatBalance::const_from_i64(
+                    (PQ_SPENT_VALUE - PQ_OUTPUT_VALUE) as i64
+                ))
+            );
+        }
+    }
 }
 
 /// Byte-level ZIP 248 digest resolution.
@@ -6216,6 +6449,8 @@ mod v7_byte_digests {
                 Zatoshis::from_u64(1000).unwrap(),
                 Script::default(),
             )],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         }
     }
@@ -6331,6 +6566,8 @@ mod v7_byte_digests {
             Some(TransparentBundle {
                 vin: vec![],
                 vout: transparent_bundle().vout,
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: ::transparent::bundle::Authorized,
             }),
             Some(transparent_bundle()),
@@ -6541,6 +6778,8 @@ mod v7_byte_digests {
         empty_bundle.transparent_bundle = Some(TransparentBundle {
             vin: vec![],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: ::transparent::bundle::EffectsOnly,
         });
         assert!(matches!(
@@ -9312,6 +9551,8 @@ mod version_consistency {
         data.transparent_bundle = Some(transparent::Bundle {
             vin: vec![],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: transparent::Authorized,
         });
         assert_eq!(

@@ -27,7 +27,10 @@ use super::{TransparentDigests, TxId, TxVersion, Zip244Digests};
 
 use {
     super::{
-        bytes::transparent::TransparentEffectsBytes,
+        bytes::transparent::{
+            PqOutputBytes, TransparentEffectsBytes, TransparentInputEffectingBytes,
+            write_pq_effects,
+        },
         bytes::{
             CoinbaseBundleBytes, OrchardActionBytes, TransparentAuthBytes, V7OrchardAuthBytes,
             V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, ValuePoolDeltaBytes,
@@ -148,6 +151,10 @@ const ZCASH_V7_ORCHARD_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardH_v7";
 const ZCASH_V7_ORCHARD_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthOrchaH_v7";
 const ZCASH_V7_IRONWOOD_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIronwd_Hash";
 const ZCASH_V7_IRONWOOD_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHash";
+/// The v7 post-quantum (PQ) transparent effects domain.
+const ZCASH_V7_PQ_EFFECTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
+/// The v7 post-quantum (PQ) transparent authorizing domain.
+const ZCASH_V7_PQ_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthPqTrnHash";
 pub(crate) const ZCASH_V7_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdEffBnd_Hash";
 pub(crate) const ZCASH_V7_AUTH_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthBnd__Hash";
 
@@ -777,18 +784,31 @@ fn typed_orchard_action_parts<A>(action: &::orchard::Action<A>) -> OrchardAction
 /// sighash algorithm was used to produce each signature. Without this
 /// prefix, a transaction produced under sighash v1 could be confused with
 /// one produced under v0 (if such a version were ever defined).
+///
+/// The digest ends with the post-quantum (PQ) authorizing digest, which hashes the same
+/// two fields for each PQ input.
 pub(crate) fn hash_v7_transparent_auth(
     transparent_bundle: Option<&transparent::Bundle<transparent::Authorized, Zatoshis>>,
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
-    if let Some(bundle) = transparent_bundle {
+    if let Some(bundle) = transparent_bundle.filter(|bundle| bundle.has_inputs()) {
         for txin in &bundle.vin {
-            h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
-                .expect("infallible");
-            write_script(&mut h, txin.script_sig()).expect("infallible");
+            write_v7_input_auth(&mut h, txin.script_sig());
         }
+        let mut pq = hasher(ZCASH_V7_PQ_AUTH_HASH_PERSONALIZATION);
+        for txin in &bundle.pq_vin {
+            write_v7_input_auth(&mut pq, txin.script_sig());
+        }
+        h.write_all(pq.finalize().as_bytes()).expect("infallible");
     }
     h.finalize()
+}
+
+/// Writes a v7 transparent input's sighash variant 0 information and `scriptSig`.
+fn write_v7_input_auth(h: &mut StateWrite, script_sig: &::transparent::address::Script) {
+    h.write_all(super::zip248::V7_SIGHASH_V0_INFO_WIRE)
+        .expect("infallible");
+    write_script(h, script_sig).expect("infallible");
 }
 
 /// Implements [ZIP 248 §A.1.2](https://zips.z.cash/zip-0248#a-1-2-sapling-auth-digest).
@@ -1006,7 +1026,40 @@ pub(crate) fn transparent_digests_bytes(
         sequences.finalize(),
         outputs.finalize(),
     )
-    .with_lock_time((!bundle.inputs().is_empty()).then_some(bundle.lock_time()))
+    .with_pq_effects_digest(Some(hash_v7_pq_effects(
+        bundle.pq_inputs(),
+        bundle.pq_outputs(),
+    )))
+    .with_lock_time(bundle.has_inputs().then_some(bundle.lock_time()))
+}
+
+/// [ZIP 248 §T.3.0d](https://zips.z.cash/zip-0248#t-3-0d-pq_effects_digest): the hash of
+/// the post-quantum (PQ) part of the transparent effecting data, exactly as serialized.
+pub(crate) fn hash_v7_pq_effects(
+    pq_inputs: &[TransparentInputEffectingBytes],
+    pq_outputs: &[PqOutputBytes],
+) -> Blake2bHash {
+    let mut h = hasher(ZCASH_V7_PQ_EFFECTS_HASH_PERSONALIZATION);
+    write_pq_effects(&mut h, pq_inputs, pq_outputs).expect("writing to a hasher is infallible");
+    h.finalize()
+}
+
+/// [ZIP 248 §T.3.0d](https://zips.z.cash/zip-0248#t-3-0d-pq_effects_digest) over the
+/// post-quantum (PQ) inputs and outputs of a typed bundle.
+fn hash_v7_pq_effects_typed<A: transparent::Authorization>(
+    bundle: &transparent::Bundle<A, Zatoshis>,
+) -> Blake2bHash {
+    let pq_inputs = bundle
+        .pq_vin
+        .iter()
+        .map(TransparentInputEffectingBytes::from)
+        .collect::<Vec<_>>();
+    let pq_outputs = bundle
+        .pq_vout
+        .iter()
+        .map(PqOutputBytes::from)
+        .collect::<Vec<_>>();
+    hash_v7_pq_effects(&pq_inputs, &pq_outputs)
 }
 
 /// [ZIP 248 §T.3.0](https://zips.z.cash/zip-0248#t-3-0-transparent_effects_digest)
@@ -1015,12 +1068,17 @@ pub(crate) fn hash_v7_transparent_effects_bytes(bundle: &TransparentEffectsBytes
     hash_v7_transparent_effects(&transparent_digests_bytes(bundle))
 }
 
-/// Hashes the v7 transparent sub-digests and its conditional lock time.
+/// Hashes the v7 transparent sub-digests, the PQ effects digest and the conditional lock
+/// time.
 fn hash_v7_transparent_effects(digests: &TransparentDigests<Blake2bHash>) -> Blake2bHash {
     let mut h = hasher(ZCASH_V7_TRANSPARENT_HASH_PERSONALIZATION);
     h.write_all(digests.prevouts_digest.as_bytes()).unwrap();
     h.write_all(digests.sequence_digest.as_bytes()).unwrap();
     h.write_all(digests.outputs_digest.as_bytes()).unwrap();
+    let pq_effects_digest = digests
+        .pq_effects_digest
+        .unwrap_or_else(|| hash_v7_pq_effects(&[], &[]));
+    h.write_all(pq_effects_digest.as_bytes()).unwrap();
     if let Some(lock_time) = digests.lock_time {
         h.write_u32_le(lock_time).unwrap();
     }
@@ -1103,14 +1161,15 @@ pub(crate) fn hash_v7_transparent_auth_bytes(bundle: &TransparentAuthBytes) -> B
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     for input in bundle.inputs() {
         input
-            .sighash_info()
-            .write(&mut h)
-            .expect("writing to a hasher is infallible");
-        input
-            .script_sig()
             .write(&mut h)
             .expect("writing to a hasher is infallible");
     }
+    let mut pq = hasher(ZCASH_V7_PQ_AUTH_HASH_PERSONALIZATION);
+    bundle
+        .write_pq(&mut pq)
+        .expect("writing to a hasher is infallible");
+    h.write_all(pq.finalize().as_bytes())
+        .expect("writing to a hasher is infallible");
     h.finalize()
 }
 
@@ -1244,7 +1303,9 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         transparent_bundle.map(|bundle| {
             let digests = transparent_digests(bundle);
             if _version == TxVersion::V7 {
-                return digests.with_lock_time((!bundle.vin.is_empty()).then_some(_lock_time));
+                return digests
+                    .with_pq_effects_digest(Some(hash_v7_pq_effects_typed(bundle)))
+                    .with_lock_time(bundle.has_inputs().then_some(_lock_time));
             }
             digests
         })
@@ -1763,7 +1824,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
             (
                 digest,
                 transparent_bundle
-                    .filter(|b| !b.vin.is_empty())
+                    .filter(|b| b.has_inputs())
                     .map(|_| digest),
             )
         } else {
@@ -2019,6 +2080,8 @@ mod digest_path_tests {
                 u32::MAX,
             )],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: ::transparent::bundle::Authorized,
         };
         for version in [TxVersion::V5, TxVersion::V6] {

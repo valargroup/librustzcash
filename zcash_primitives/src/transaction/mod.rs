@@ -33,6 +33,9 @@ pub mod tests;
 mod zakura_tests;
 
 #[cfg(test)]
+mod zip248_pq_vectors;
+
+#[cfg(test)]
 mod zip248_vectors;
 
 use alloc::boxed::Box;
@@ -614,7 +617,7 @@ impl Transaction<EffectsOnly> {
         if data
             .transparent_bundle
             .as_ref()
-            .is_some_and(|bundle| bundle.vin.is_empty() && bundle.vout.is_empty())
+            .is_some_and(|bundle| bundle.is_empty())
         {
             return Err(EffectsTransactionError::InconsistentData(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -827,7 +830,7 @@ impl<A: Authorization> TransactionData<A> {
         if self
             .transparent_bundle
             .as_ref()
-            .is_some_and(|b| b.vin.is_empty() && b.vout.is_empty())
+            .is_some_and(|b| b.is_empty())
         {
             return Some(BundleType::TRANSPARENT);
         }
@@ -1452,13 +1455,14 @@ impl<A: Authorization> TransactionData<A> {
         self.consensus_branch_id
     }
 
-    /// Returns the transaction's lock time, or zero for v7 without transparent inputs.
+    /// Returns the transaction's lock time, or zero for v7 without legacy or
+    /// post-quantum transparent inputs.
     pub fn lock_time(&self) -> u32 {
         if self.version == TxVersion::V7
             && self
                 .transparent_bundle
                 .as_ref()
-                .is_none_or(|bundle| bundle.vin.is_empty())
+                .is_none_or(|bundle| !bundle.has_inputs())
         {
             return self
                 .uninterpreted_bundles
@@ -2134,6 +2138,18 @@ impl TransactionData<Authorized> {
                     .map(|input| TxIn::from_parts(input.prevout().clone(), (), input.sequence()))
                     .collect(),
                 vout: bundle.vout,
+                pq_vin: bundle
+                    .pq_vin
+                    .into_iter()
+                    .map(|input| {
+                        transparent::PqTxIn::from_parts(
+                            input.prevout().clone(),
+                            (),
+                            input.sequence(),
+                        )
+                    })
+                    .collect(),
+                pq_vout: bundle.pq_vout,
                 authorization: transparent::EffectsOnly,
             }),
             sprout_bundle: None,
@@ -2253,6 +2269,17 @@ impl<A: Authorization> TransactionData<A> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a coinbase bundle requires the version 7 transaction format",
+            ));
+        }
+
+        if self
+            .transparent_bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.has_pq_entries())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "post-quantum transparent inputs and outputs require the version 7 transaction format",
             ));
         }
 
@@ -3414,19 +3441,29 @@ pub struct TransparentDigests<A> {
     pub prevouts_digest: A,
     pub sequence_digest: A,
     pub outputs_digest: A,
+    /// The v7 post-quantum (PQ) effects digest. `None` stands for the digest of empty PQ
+    /// input and output lists.
+    pub(crate) pq_effects_digest: Option<A>,
     /// The v7 transparent lock time, present exactly when there are inputs.
     pub(crate) lock_time: Option<u32>,
 }
 
 impl<A> TransparentDigests<A> {
-    /// Constructs transparent sub-digests without a v7 lock time.
+    /// Constructs transparent sub-digests without a v7 PQ effects digest or lock time.
     pub fn from_parts(prevouts_digest: A, sequence_digest: A, outputs_digest: A) -> Self {
         Self {
             prevouts_digest,
             sequence_digest,
             outputs_digest,
+            pq_effects_digest: None,
             lock_time: None,
         }
+    }
+
+    /// Sets the v7 post-quantum (PQ) effects digest.
+    pub(crate) fn with_pq_effects_digest(mut self, pq_effects_digest: Option<A>) -> Self {
+        self.pq_effects_digest = pq_effects_digest;
+        self
     }
 
     /// Sets the v7 lock-time commitment.
@@ -3760,10 +3797,13 @@ pub enum V7ValidationError {
         /// The raw `bundleType`.
         bundle_type: u64,
     },
-    /// A transparent effecting bundle with inputs has no authorizing data.
+    /// A transparent effecting bundle with legacy or post-quantum inputs has no
+    /// authorizing data.
     MissingTransparentAuth {
-        /// The number of transparent inputs.
+        /// The number of legacy transparent inputs.
         tx_in_count: usize,
+        /// The number of post-quantum transparent inputs.
+        pq_in_count: usize,
     },
     /// A shielded effecting bundle has no authorizing data.
     MissingShieldedAuth {
@@ -3823,9 +3863,12 @@ impl core::fmt::Display for V7ValidationError {
                 f,
                 "value pool delta for bundleType {bundle_type} has no effecting bundle"
             ),
-            Self::MissingTransparentAuth { tx_in_count } => write!(
+            Self::MissingTransparentAuth {
+                tx_in_count,
+                pq_in_count,
+            } => write!(
                 f,
-                "transparent bundle with {tx_in_count} input(s) has no authorizing data"
+                "transparent bundle with {tx_in_count} legacy and {pq_in_count} post-quantum input(s) has no authorizing data"
             ),
             Self::MissingShieldedAuth { bundle_type } => write!(
                 f,
@@ -4642,8 +4685,14 @@ mod disabled_sapling_tests {
 pub mod testing {
     use proptest::prelude::*;
 
-    use ::transparent::bundle::testing::{self as transparent};
-    use zcash_protocol::{consensus::BranchId, value::testing::arb_zatoshis};
+    use ::transparent::bundle::{
+        Authorized as TransparentAuthorized, Bundle as TransparentBundle,
+        testing::{self as transparent},
+    };
+    use zcash_protocol::{
+        consensus::BranchId,
+        value::{Zatoshis, testing::arb_zatoshis},
+    };
 
     use super::{
         Authorized, Transaction, TransactionData, TxId, TxVersion,
@@ -4654,10 +4703,22 @@ pub mod testing {
     };
 
     #[cfg(all(feature = "zip-233", zcash_unstable = "zip233"))]
-    use zcash_protocol::value::{MAX_MONEY, Zatoshis};
+    use zcash_protocol::value::MAX_MONEY;
 
     pub fn arb_txid() -> impl Strategy<Value = TxId> {
         prop::array::uniform32(any::<u8>()).prop_map(TxId::from_bytes)
+    }
+
+    /// Generates an arbitrary transparent bundle for `version`. Only version 7 carries
+    /// post-quantum inputs and outputs.
+    fn arb_transparent_bundle_for_version(
+        version: TxVersion,
+    ) -> BoxedStrategy<Option<TransparentBundle<TransparentAuthorized, Zatoshis>>> {
+        if version == TxVersion::V7 {
+            transparent::arb_bundle_with_pq(arb_zatoshis()).boxed()
+        } else {
+            transparent::arb_bundle(arb_zatoshis()).boxed()
+        }
     }
 
     pub fn arb_tx_version(branch_id: BranchId) -> impl Strategy<Value = TxVersion> {
@@ -4686,7 +4747,7 @@ pub mod testing {
         )(
             lock_time in any::<u32>(),
             expiry_height in any::<u32>(),
-            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
+            transparent_bundle in arb_transparent_bundle_for_version(version),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
@@ -4716,7 +4777,7 @@ pub mod testing {
             lock_time in any::<u32>(),
             expiry_height in any::<u32>(),
             zip233_amount in 0..=MAX_MONEY,
-            transparent_bundle in transparent::arb_bundle(arb_zatoshis()),
+            transparent_bundle in arb_transparent_bundle_for_version(version),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),

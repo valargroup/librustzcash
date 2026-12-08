@@ -1657,6 +1657,8 @@ mod transparent_observation_tests {
                 0,
             )],
             vout: vec![TxOut::new(value, Script::from(&recipient.script()))],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: TransparentAuthorized,
         };
 
@@ -1734,6 +1736,8 @@ mod transparent_observation_tests {
                         )
                     })
                     .collect(),
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: TransparentAuthorized,
             };
             let tx = tx_from_bundle(bundle);
@@ -1766,6 +1770,8 @@ mod transparent_observation_tests {
                 0,
             )],
             vout: vec![TxOut::new(value, Script::from(&recipient.script()))],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: TransparentAuthorized,
         };
 

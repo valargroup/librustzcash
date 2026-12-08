@@ -914,6 +914,8 @@ fn fake_transparent_coinbase_tx(
             u32::MAX,
         )],
         vout: vec![TxOut::new(value, taddr.script().into())],
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: Authorized,
     };
 
@@ -2564,6 +2566,8 @@ fn fake_transparent_payment_tx(
                 .collect()
         },
         vout: vec![TxOut::new(value, taddr.script().into())],
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: Authorized,
     };
 

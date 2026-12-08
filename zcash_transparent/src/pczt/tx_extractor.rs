@@ -83,6 +83,8 @@ impl<V: Copy + Debug> super::Bundle<V> {
             Some(crate::bundle::Bundle {
                 vin,
                 vout,
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: bundle_auth(self)?,
             })
         })

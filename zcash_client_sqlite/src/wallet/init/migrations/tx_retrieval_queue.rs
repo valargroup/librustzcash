@@ -404,6 +404,8 @@ mod tests {
                     Zatoshis::const_from_u64(10_000),
                     TransparentAddress::PublicKeyHash([7; 20]).script().into(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: transparent::bundle::Authorized,
             }),
             None,

@@ -1027,6 +1027,8 @@ mod tests {
                     Zatoshis::const_from_u64(100_000),
                     Script::from(&recipient.script()),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: TransparentAuthorized,
             }),
             None,

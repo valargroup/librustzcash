@@ -48,6 +48,8 @@ pub enum Error {
     /// A bundle could not be built because required signatures on transparent
     /// inputs were missing.
     MissingSignatures,
+    /// The bundle has post-quantum inputs or outputs, which this builder cannot sign.
+    PqEntriesUnsupported,
 }
 
 impl fmt::Display for Error {
@@ -72,6 +74,10 @@ impl fmt::Display for Error {
             Error::MissingSignatures => write!(
                 f,
                 "A bundle could not be built because required signatures on transparent inputs were missing."
+            ),
+            Error::PqEntriesUnsupported => write!(
+                f,
+                "The transparent builder cannot sign a bundle with post-quantum inputs or outputs."
             ),
         }
     }
@@ -338,6 +344,8 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
             Some(Bundle {
                 vin,
                 vout: self.vout,
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Unauthorized {
                     #[cfg(feature = "transparent-inputs")]
                     inputs: self.inputs,
@@ -455,6 +463,10 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     where
         F: Fn(SignableInput<V>) -> [u8; 32],
     {
+        if self.has_pq_entries() {
+            return Err(Error::PqEntriesUnsupported);
+        }
+
         #[cfg(feature = "transparent-inputs")]
         let script_sigs = self
             .authorization
@@ -562,6 +574,8 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                 })
                 .collect::<Result<_, _>>()?,
             vout: self.vout,
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         })
     }
@@ -578,6 +592,10 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     where
         F: Fn(SignableInput<V>) -> [u8; 32], // The closure's signature
     {
+        if self.has_pq_entries() {
+            return Err(Error::PqEntriesUnsupported);
+        }
+
         // Compute the sighashes for all inputs using the provided closure.
         let sighashes = self
             .authorization
@@ -712,6 +730,8 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
                 })
                 .collect(),
             vout: self.original_vout,
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         })
     }
@@ -971,6 +991,35 @@ mod tests {
 
         let result = bundle.apply_signatures(calculate_sighash, &signing_set);
         assert!(result.is_ok(), "P2SH apply_signatures failed: {result:?}");
+    }
+
+    #[test]
+    fn signing_rejects_post_quantum_entries() {
+        use super::TransparentSigningSet;
+        use crate::bundle::{PQ_COMMITMENT_LEN, PqFormat, PqScheme, PqTxOut};
+
+        let taddr = TransparentAddress::PublicKeyHash(RECIPIENT_PUBKEY_HASH);
+        let mut builder = TransparentBuilder::empty();
+        builder.add_output(&taddr, OUTPUT_VALUE).unwrap();
+        let mut bundle = builder.build().unwrap();
+        bundle.pq_vout.push(PqTxOut::new(
+            OUTPUT_VALUE,
+            PqFormat::ZERO,
+            PqScheme::BONSAI,
+            [0; PQ_COMMITMENT_LEN],
+        ));
+
+        let calculate_sighash = |_: SignableInput<u64>| [0u8; 32];
+        assert!(matches!(
+            bundle
+                .clone()
+                .apply_signatures(calculate_sighash, &TransparentSigningSet::new()),
+            Err(Error::PqEntriesUnsupported)
+        ));
+        assert!(matches!(
+            bundle.prepare_transparent_signatures(calculate_sighash),
+            Err(Error::PqEntriesUnsupported)
+        ));
     }
 
     #[test]

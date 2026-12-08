@@ -53,6 +53,8 @@ fn transparent_bundle() -> TransparentBundle<TransparentAuthorized, Zatoshis> {
             Zatoshis::const_from_u64(10_000),
             Script::default(),
         )],
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: TransparentAuthorized,
     }
 }

@@ -125,6 +125,8 @@ pub fn write_txout<W: Write>(writer: W, txout: &TxOut<Zatoshis>) -> io::Result<(
 /// transparent pool, into shielded pools or to fees. A negative result means it moves
 /// funds into the transparent pool.
 ///
+/// The balance counts both legacy and post-quantum inputs and outputs.
+///
 /// `get_prevout_value` returns the value of the output that a given outpoint refers to,
 /// or `None` if it is not known. The result is `Ok(None)` if the value of any input is
 /// not known.
@@ -140,8 +142,13 @@ where
     F: FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>,
 {
     let mut input_sum = Zatoshis::ZERO;
-    for txin in &bundle.vin {
-        if let Some(v) = get_prevout_value(txin.prevout())? {
+    let prevouts = bundle
+        .vin
+        .iter()
+        .map(|txin| txin.prevout())
+        .chain(bundle.pq_vin.iter().map(|txin| txin.prevout()));
+    for prevout in prevouts {
+        if let Some(v) = get_prevout_value(prevout)? {
             input_sum = (input_sum + v).ok_or(BalanceError::Overflow)?;
         } else {
             return Ok(None);
@@ -152,6 +159,7 @@ where
         .vout
         .iter()
         .map(|p| ZatBalance::from(p.value()))
+        .chain(bundle.pq_vout.iter().map(|p| ZatBalance::from(p.value())))
         .sum::<Option<ZatBalance>>()
         .ok_or(BalanceError::Overflow)?;
 
@@ -223,6 +231,8 @@ mod tests {
         Bundle {
             vin: vec![fake_input()],
             vout: vec![TxOut::new(created, Script::default())],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         }
     }
@@ -252,6 +262,8 @@ mod tests {
         let two_inputs = Bundle {
             vin: vec![fake_input(), fake_input()],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         };
         let balance = value_balance::<_, BalanceError, _>(&two_inputs, |_| {

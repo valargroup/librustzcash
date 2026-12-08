@@ -256,6 +256,8 @@ pub(crate) fn build_transparent_bundle(
     Ok(Bundle {
         vin: vec![coinbase_input(height, miner_data)?],
         vout: builder.outputs().to_vec(),
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: Coinbase,
     })
 }
@@ -401,6 +403,8 @@ mod tests {
         Bundle {
             vin,
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: Authorized,
         }
     }

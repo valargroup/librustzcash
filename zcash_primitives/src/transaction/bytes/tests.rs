@@ -640,6 +640,8 @@ fn cached_effects_versions_access_and_authorized_defaults() {
                 3,
             )],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: ::transparent::bundle::EffectsOnly,
         };
         let data = TransactionData::<EffectsOnly>::from_parts(
@@ -680,6 +682,8 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         empty.transparent_bundle = Some(::transparent::bundle::Bundle {
             vin: vec![],
             vout: vec![],
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: ::transparent::bundle::EffectsOnly,
         });
         assert!(matches!(
@@ -3796,7 +3800,7 @@ mod v7 {
         use crate::transaction::txid::{
             hash_v7_coinbase_effects_bytes, hash_v7_ironwood_auth_bytes,
             hash_v7_ironwood_effects_bytes, hash_v7_orchard_auth_bytes,
-            hash_v7_orchard_effects_bytes, hash_v7_sapling_auth_bytes,
+            hash_v7_orchard_effects_bytes, hash_v7_pq_effects, hash_v7_sapling_auth_bytes,
             hash_v7_sapling_effects_bytes, hash_v7_transparent_auth_bytes,
             hash_v7_transparent_effects_bytes,
         };
@@ -3884,6 +3888,118 @@ mod v7 {
                 hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
                 crate::transaction::zip248_vectors::hex("transparent.auth")
             );
+        }
+
+        /// The lock time of the post-quantum (PQ) fixtures.
+        const PQ_LOCK_TIME: u32 = 2_999_990;
+
+        /// A PQ output of format 0 and scheme Bonsai.
+        fn pq_output(value: i64, commitment: u8) -> PqOutputBytes {
+            PqOutputBytes::from_parts(
+                TransparentOutputValueBytes::from_i64(value),
+                ::transparent::bundle::PqFormat::ZERO,
+                ::transparent::bundle::PqScheme::BONSAI,
+                [commitment; 32],
+            )
+        }
+
+        fn input_auth(script: &[u8]) -> TransparentInputAuthBytes {
+            TransparentInputAuthBytes::from_parts(
+                empty_sighash_info(),
+                TransparentScriptBytes::from_bytes(script.to_vec()),
+            )
+        }
+
+        fn pq_inputs() -> Vec<TransparentInputEffectingBytes> {
+            vec![
+                TransparentInputEffectingBytes::from_parts(outpoint(5, 6), 7),
+                TransparentInputEffectingBytes::from_parts(outpoint(8, 9), 0xFFFF_FFFE),
+            ]
+        }
+
+        fn pq_outputs() -> Vec<PqOutputBytes> {
+            vec![pq_output(700, 0x33), pq_output(0, 0x44)]
+        }
+
+        /// Checks the leaves, txid and authorizing data commitment of a transparent
+        /// bundle against the generated fixture `name`.
+        fn assert_transparent_fixture(
+            name: &str,
+            delta: i64,
+            effects: TransparentEffectsBytes,
+            auth: TransparentAuthBytes,
+        ) {
+            let hex = |node: &str| {
+                crate::transaction::zip248_vectors::hex(&alloc::format!("{name}.{node}"))
+            };
+            assert_eq!(
+                hex::encode(hash_v7_transparent_effects_bytes(&effects).as_bytes()),
+                hex("effects-leaf")
+            );
+            assert_eq!(
+                hex::encode(hash_v7_transparent_auth_bytes(&auth).as_bytes()),
+                hex("auth-leaf")
+            );
+
+            let tx = v7_tx(v7_body_with_auth(
+                vec![zec_delta(0, delta)],
+                vec![V7EffectBundleBytes::Transparent(effects)],
+                vec![V7AuthBundleBytes::Transparent(auth)],
+            ));
+            let empty = zip248::SuppliedBundleDigests::new();
+            assert_eq!(
+                hex::encode(tx.v7_txid(&empty).unwrap().as_ref()),
+                hex("txid")
+            );
+            assert_eq!(
+                hex::encode(tx.v7_auth_commitment(&empty).unwrap().as_bytes()),
+                hex("auth")
+            );
+        }
+
+        #[test]
+        fn empty_pq_lists_match_the_independent_digest() {
+            assert_eq!(
+                hex::encode(hash_v7_pq_effects(&[], &[]).as_bytes()),
+                crate::transaction::zip248_vectors::hex("empty-pq-lists.pq-effects")
+            );
+        }
+
+        #[test]
+        fn transparent_pq_entries_match_independent_digests() {
+            assert_eq!(
+                hex::encode(hash_v7_pq_effects(&pq_inputs(), &pq_outputs()).as_bytes()),
+                crate::transaction::zip248_vectors::hex("transparent-pq.pq-effects")
+            );
+            let effects = TransparentEffectsBytes::from_parts_with_pq(
+                vec![TransparentInputEffectingBytes::from_parts(
+                    outpoint(1, 2),
+                    3,
+                )],
+                vec![output(1000, &[0x51, 0x52])],
+                pq_inputs(),
+                pq_outputs(),
+            )
+            .with_lock_time(PQ_LOCK_TIME);
+            let auth = TransparentAuthBytes::from_parts_with_pq(
+                vec![input_auth(&[0x51])],
+                vec![input_auth(&[0x71, 0x72]), input_auth(&[0x73])],
+            );
+            assert_transparent_fixture("transparent-pq", -1300, effects, auth);
+        }
+
+        #[test]
+        fn transparent_pq_only_matches_independent_digests() {
+            let effects = TransparentEffectsBytes::from_parts_with_pq(
+                vec![],
+                vec![],
+                pq_inputs()[..1].to_vec(),
+                pq_outputs()[..1].to_vec(),
+            )
+            .with_lock_time(PQ_LOCK_TIME);
+            let auth =
+                TransparentAuthBytes::from_parts_with_pq(vec![], vec![input_auth(&[0x71, 0x72])]);
+            assert_transparent_fixture("transparent-pq-only", 500, effects, auth);
         }
 
         /// One spend and one output, with matching authorizing data.
@@ -4282,6 +4398,11 @@ mod v7 {
             h(b"ZTxIdOrchardH_v7", &preimage)
         }
 
+        /// The T.3.0d digest of empty post-quantum lists: two zero counts.
+        fn empty_pq_effects_digest() -> Blake2bHash {
+            h(b"ZTxIdPqTrnspHash", &[0, 0])
+        }
+
         /// Asserts the txid and authorizing-data commitment of `tx` against
         /// independently assembled preimages.
         fn assert_preimages(
@@ -4434,6 +4555,7 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &sequences).as_bytes());
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdOutputsHash", &outputs_bytes).as_bytes());
+            transparent_effects.extend_from_slice(empty_pq_effects_digest().as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
             let transparent_effects = h(b"ZTxIdTranspaH_v7", &transparent_effects);
 
@@ -4446,13 +4568,15 @@ mod v7 {
             push_tagged(&mut effect_entries, 2, 0, &sapling_effects);
             push_tagged(&mut effect_entries, 3, 0, &orchard_effects);
 
-            // A.1.0: each input's sighash info followed by its scriptSig.
+            // A.1.0: each input's sighash info followed by its scriptSig, then the
+            // digest of the empty post-quantum authorizing data.
             let mut transparent_auth = Vec::new();
             for script in [&[0x61, 0x62][..], &[0x63][..]] {
                 transparent_auth.extend_from_slice(&sighash_info());
                 transparent_auth.extend_from_slice(&compact(script.len() as u64));
                 transparent_auth.extend_from_slice(script);
             }
+            transparent_auth.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
             let transparent_auth = h(b"ZTxAuthTransHash", &transparent_auth);
 
             // A.1.2: anchor, proofs, each sighash-info-prefixed spend
@@ -4635,12 +4759,14 @@ mod v7 {
             transparent_effects
                 .extend_from_slice(h(b"ZTxIdSequencHash", &3u32.to_le_bytes()).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &[]).as_bytes());
+            transparent_effects.extend_from_slice(empty_pq_effects_digest().as_bytes());
             transparent_effects.extend_from_slice(&0u32.to_le_bytes());
 
             let mut auth_preimage = Vec::new();
             auth_preimage.extend_from_slice(&sighash_info());
             auth_preimage.extend_from_slice(&compact(1));
             auth_preimage.extend_from_slice(&[0x61]);
+            auth_preimage.extend_from_slice(h(b"ZTxAuthPqTrnHash", &[]).as_bytes());
 
             let mut effects_entry = Vec::new();
             push_tagged(
@@ -4682,6 +4808,7 @@ mod v7 {
             transparent_effects.extend_from_slice(h(b"ZTxIdPrevoutHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdSequencHash", &[]).as_bytes());
             transparent_effects.extend_from_slice(h(b"ZTxIdOutputsHash", &output_bytes).as_bytes());
+            transparent_effects.extend_from_slice(empty_pq_effects_digest().as_bytes());
 
             let mut effects_entry = Vec::new();
             push_tagged(

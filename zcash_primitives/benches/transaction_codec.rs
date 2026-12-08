@@ -109,6 +109,8 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
         vout: (0..OUTPUT_COUNT)
             .map(|_| TxOut::new(OUTPUT_VALUE, script_pubkey()))
             .collect(),
+        pq_vin: vec![],
+        pq_vout: vec![],
         authorization: TransparentAuthorized,
     };
     let branch = match version {
@@ -322,6 +324,8 @@ mod v7 {
             tx.map_bundles(
                 |bundle| {
                     bundle.map(|b| Bundle {
+                        pq_vin: vec![],
+                        pq_vout: vec![],
                         authorization: Prevouts(
                             b.vin
                                 .iter()

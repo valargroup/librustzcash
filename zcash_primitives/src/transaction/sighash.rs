@@ -642,6 +642,8 @@ mod context_tests {
                 u32::MAX,
             )],
             vout: Vec::new(),
+            pq_vin: vec![],
+            pq_vout: vec![],
             authorization: transparent::bundle::Authorized,
         };
         let tx = TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
@@ -721,6 +723,8 @@ mod context_tests {
                     u32::MAX,
                 )],
                 vout: Vec::new(),
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: transparent::bundle::Authorized,
             }),
             None,

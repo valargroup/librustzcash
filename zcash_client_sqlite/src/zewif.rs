@@ -2503,6 +2503,8 @@ mod tests {
                     Zatoshis::const_from_u64(value),
                     to.script().into(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }),
             None,
@@ -2537,6 +2539,8 @@ mod tests {
                         TxOut::new(Zatoshis::const_from_u64(*value), to.script().into())
                     })
                     .collect(),
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }),
             None,
@@ -2774,6 +2778,8 @@ mod tests {
                     Zatoshis::const_from_u64(value),
                     to.script().into(),
                 )],
+                pq_vin: vec![],
+                pq_vout: vec![],
                 authorization: Authorized,
             }),
             None,
