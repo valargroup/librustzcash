@@ -4,7 +4,7 @@ use getset::Getters;
 
 use crate::{
     address::Script,
-    bundle::{Authorization, Bundle, OutPoint, TxOut},
+    bundle::{Authorization, Bundle, OutPoint, PqTxOut, TxOut},
 };
 
 pub const SIGHASH_ALL: u8 = 0x01;
@@ -137,18 +137,42 @@ pub trait TransparentAuthorizingContext<V> {
     /// without requiring the full data of the previous transactions
     /// providing these inputs.
     fn input_scriptpubkeys(&self) -> Vec<Script>;
+
+    /// Previous output identifiers of the post-quantum (PQ) inputs, when available, in
+    /// PQ input order.
+    fn pq_input_outpoints(&self) -> Option<Vec<OutPoint>> {
+        None
+    }
+
+    /// Returns the PQ outputs that the PQ inputs spend, in PQ input order.
+    ///
+    /// The default is an empty list, which only describes a bundle without PQ inputs.
+    fn pq_spent_outputs(&self) -> Vec<PqTxOut<V>> {
+        Vec::new()
+    }
 }
 
 /// Genuine previous outputs used for signing, separate from transaction effects.
 #[derive(Clone, Debug)]
 pub struct TransparentSigningContext<V> {
     inputs: Vec<(OutPoint, TxOut<V>)>,
+    pq_inputs: Vec<(OutPoint, PqTxOut<V>)>,
 }
 
 impl<V> TransparentSigningContext<V> {
     /// Supplies previous outputs and their identifiers in transaction input order.
     pub fn new(inputs: Vec<(OutPoint, TxOut<V>)>) -> Self {
-        Self { inputs }
+        Self {
+            inputs,
+            pq_inputs: Vec::new(),
+        }
+    }
+
+    /// Supplies the PQ outputs that the PQ inputs spend, with their identifiers, in PQ
+    /// input order.
+    pub fn with_pq_inputs(mut self, pq_inputs: Vec<(OutPoint, PqTxOut<V>)>) -> Self {
+        self.pq_inputs = pq_inputs;
+        self
     }
 }
 
@@ -172,6 +196,19 @@ impl<V: Copy> TransparentAuthorizingContext<V> for TransparentSigningContext<V> 
             .iter()
             .map(|(_, output)| output.script_pubkey().clone())
             .collect()
+    }
+
+    fn pq_input_outpoints(&self) -> Option<Vec<OutPoint>> {
+        Some(
+            self.pq_inputs
+                .iter()
+                .map(|(outpoint, _)| outpoint.clone())
+                .collect(),
+        )
+    }
+
+    fn pq_spent_outputs(&self) -> Vec<PqTxOut<V>> {
+        self.pq_inputs.iter().map(|(_, output)| *output).collect()
     }
 }
 
@@ -239,7 +276,10 @@ mod tests {
     };
     use crate::{
         address::Script,
-        bundle::{Bundle, EffectsOnly, OutPoint, TxIn, TxOut},
+        bundle::{
+            Bundle, EffectsOnly, OutPoint, PQ_COMMITMENT_LEN, PqFormat, PqScheme, PqTxOut, TxIn,
+            TxOut,
+        },
     };
 
     /// The value of the input in the test below. The test does not depend on it.
@@ -269,6 +309,39 @@ mod tests {
         assert_eq!(absent.input_outpoints(), Some(vec![]));
         assert!(absent.input_amounts().is_empty());
         assert!(absent.input_scriptpubkeys().is_empty());
+    }
+
+    #[test]
+    fn signing_context_preserves_pq_input_order() {
+        let outpoints = vec![OutPoint::new([3; 32], 2), OutPoint::new([4; 32], 0)];
+        let coins = vec![
+            PqTxOut::new(
+                5u64,
+                PqFormat::ZERO,
+                PqScheme::BONSAI,
+                [6; PQ_COMMITMENT_LEN],
+            ),
+            PqTxOut::new(
+                7u64,
+                PqFormat::ZERO,
+                PqScheme::from_u8(9),
+                [8; PQ_COMMITMENT_LEN],
+            ),
+        ];
+        let context = TransparentSigningContext::new(vec![]).with_pq_inputs(
+            outpoints
+                .iter()
+                .cloned()
+                .zip(coins.iter().copied())
+                .collect(),
+        );
+        assert_eq!(context.pq_input_outpoints(), Some(outpoints));
+        assert_eq!(context.pq_spent_outputs(), coins);
+        assert_eq!(context.input_outpoints(), Some(vec![]));
+
+        let legacy_only = TransparentSigningContext::<u64>::new(vec![]);
+        assert_eq!(legacy_only.pq_input_outpoints(), Some(vec![]));
+        assert!(legacy_only.pq_spent_outputs().is_empty());
     }
 
     #[test]

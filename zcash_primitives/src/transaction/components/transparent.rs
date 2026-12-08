@@ -5,7 +5,7 @@ use corez::io::{self, Read, Write};
 
 use ::transparent::{
     address::Script,
-    bundle::{Authorization, Authorized, Bundle, OutPoint, TxIn, TxOut},
+    bundle::{Authorization, Authorized, Bundle, OutPoint, PqTxOut, TxIn, TxOut},
 };
 use zcash_encoding::Vector;
 use zcash_protocol::value::{BalanceError, ZatBalance, Zatoshis};
@@ -38,6 +38,19 @@ pub fn read_outpoint<R: Read>(mut reader: R) -> io::Result<OutPoint> {
 pub fn write_outpoint<W: Write>(mut writer: W, outpoint: &OutPoint) -> io::Result<()> {
     writer.write_all(outpoint.hash())?;
     writer.write_all(&outpoint.n().to_le_bytes())
+}
+
+/// Writes a post-quantum (PQ) output in its transaction encoding: an 8-byte signed
+/// little-endian value, the format byte, the scheme byte and the 32-byte commitment.
+///
+/// Returns an error only if `writer` fails.
+pub(crate) fn write_pq_output<W: Write>(
+    mut writer: W,
+    output: &PqTxOut<Zatoshis>,
+) -> io::Result<()> {
+    writer.write_all(&output.value().to_i64_le_bytes())?;
+    writer.write_all(&[output.format().to_u8(), output.scheme().to_u8()])?;
+    writer.write_all(output.commitment())
 }
 
 /// Reads a CompactSize-prefixed script.

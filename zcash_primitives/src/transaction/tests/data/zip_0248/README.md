@@ -1,7 +1,7 @@
 # ZIP 248 digest fixtures
 
 These offline fixtures are generated from `zcash-test-vectors` revision
-`b9b45b3619205e28240f1c554c060bf255bd5f97`, with its local branch identifier
+`6c2b7b7d45b2810f41c065840857f035fd74f73f`, with its local branch identifier
 overridden by the assigned NU8 identifier `0x42E13092`. That revision adds the
 post-quantum (PQ) transparent lists to the generators of revision
 `9442c6032b8693671c531b20ecddf5bbbbf4c43b`:
@@ -225,3 +225,8 @@ authorizing data commitment with that oracle before it emits them.
 `zip248_pq_vectors::pq_vectors_match_byte_and_typed_digests` checks the wire
 round trip, both digests through the byte and typed layers, and the legacy and
 PQ input and output counts.
+
+Each vector also lists the outputs that its legacy and PQ inputs spend and the
+signature digest of every input. The companion computes those digests with its
+own S.1–S.7 from the reference txid; a PQ input's S.7 is P.1–P.8 of
+zcash/zips#1518. `pq_vectors_match_every_signature_digest` checks all seven.

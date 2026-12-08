@@ -465,6 +465,20 @@ pub enum V7DigestError {
         /// The number of supplied scripts.
         scripts: usize,
     },
+    /// Signature hashing requires the post-quantum (PQ) output that each PQ input
+    /// spends.
+    MissingPqInputContext {
+        /// The number of PQ inputs.
+        expected: usize,
+        /// The number of supplied PQ outputs.
+        supplied: usize,
+    },
+    /// A PQ input's previous-output identifier is missing, extra, or differs from the
+    /// input.
+    MismatchedPqInputContext {
+        /// The first context position without a matching PQ input.
+        index: usize,
+    },
     /// A retained entry duplicates a typed bundle slot.
     DuplicateBundleType {
         /// The retained entry that conflicts with the typed bundle.
@@ -551,6 +565,13 @@ impl fmt::Display for V7DigestError {
                     f,
                     "signature hashing needs {expected} previous outputs, but has {amounts} amounts and {scripts} scripts"
                 )
+            }
+            Self::MissingPqInputContext { expected, supplied } => write!(
+                f,
+                "signature hashing needs {expected} spent post-quantum outputs, but has {supplied}"
+            ),
+            Self::MismatchedPqInputContext { index } => {
+                write!(f, "previous output differs at post-quantum input {index}")
             }
             Self::DuplicateBundleType { key } => write!(
                 f,

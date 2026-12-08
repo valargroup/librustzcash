@@ -6,7 +6,7 @@ use {::transparent::sighash::TransparentAuthorizingContext, zcash_protocol::valu
 
 use crate::transaction::{
     Authorization, TransactionData, TxId,
-    components::transparent::{write_outpoint, write_script},
+    components::transparent::{write_outpoint, write_pq_output, write_script},
     sighash::V7SignatureContext,
     sighash_v5::TransparentInputsDigests,
     txid::hasher,
@@ -17,6 +17,9 @@ use crate::transaction::{
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
 const ZCASH_V7_SIGHASH_PERSONALIZATION: &[u8; 16] = b"ZcashSigHash_v7_";
+
+/// The tag that starts the signature context of a post-quantum (PQ) input (P.1).
+const ZCASH_V7_PQ_SIG_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";
 
 /// [ZIP 248 §S.1]: the only defined sighash variant.
 ///
@@ -55,7 +58,13 @@ fn write_compact_size<W: Write>(writer: W, value: u64) -> corez::io::Result<()> 
 /// `inputs_digests` are the [ZIP 248 §S.3] and [§S.4]
 /// digests of every transparent input of the transaction, which every signature
 /// commits to regardless of its bundle, including the personalized empty-list hashes
-/// when the transaction has no transparent inputs.
+/// when the transaction has no transparent inputs. They also hold the post-quantum (PQ)
+/// outputs that the PQ inputs spend.
+///
+/// A PQ input's signature context is the `ZTxPqSigContext_` tag (P.1), the input's
+/// previous output (P.2), the value, format, scheme and commitment of the PQ output it
+/// spends (P.3–P.6), its sequence number (P.7) and its position among the PQ inputs
+/// (P.8).
 ///
 /// [ZIP 248 variant 0]: https://zips.z.cash/zip-0248#variant-0-signature-digest
 /// [ZIP 248 §S.2]: https://zips.z.cash/zip-0248#s-2-txid_digest
@@ -122,6 +131,25 @@ pub(crate) fn v7_signature_hash_precomputed<A: Authorization>(
     }
 
     // S.7.
+    if let V7SignatureContext::TransparentPqInput { index } = context {
+        let pq_vin = &tx
+            .transparent_bundle()
+            .expect("a PQ input context requires a transparent bundle")
+            .pq_vin;
+        assert!(
+            *index < pq_vin.len(),
+            "PQ input index {index} is out of range for a bundle of {} PQ input(s)",
+            pq_vin.len(),
+        );
+        let txin = &pq_vin[*index];
+        let spent = &inputs_digests.pq_spent_outputs()[*index];
+        h.write_all(ZCASH_V7_PQ_SIG_CONTEXT_TAG)
+            .expect("writing to a hasher is infallible");
+        write_outpoint(&mut h, txin.prevout()).expect("writing to a hasher is infallible");
+        write_pq_output(&mut h, spent).expect("writing to a hasher is infallible");
+        h.write_all(&txin.sequence().to_le_bytes())
+            .expect("writing to a hasher is infallible");
+    }
     if let V7SignatureContext::Transparent(input) = context {
         let txin = &tx
             .transparent_bundle()

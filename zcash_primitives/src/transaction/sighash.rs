@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::fmt;
 
 use blake2b_simd::Hash as Blake2bHash;
@@ -13,8 +14,11 @@ use super::{
 };
 #[cfg(feature = "sapling")]
 use ::sapling::bundle::GrothProofBytes;
-use ::transparent::sighash::TransparentAuthorizingContext;
-use zcash_protocol::value::Zatoshis;
+use ::transparent::{
+    bundle::{PqFormat, PqScheme},
+    sighash::TransparentAuthorizingContext,
+};
+use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
 
 use super::{
     TxId, sighash_v7::v7_signature_hash_precomputed, txid::to_txid_v7, zip248::BundleType,
@@ -65,13 +69,22 @@ pub enum V7SignatureContext<'a> {
     IronwoodAction { index: usize },
     /// The Ironwood binding signature.
     IronwoodBinding,
+    /// The post-quantum (PQ) transparent input at `index`, which must be its position
+    /// in the bundle's PQ input list.
+    ///
+    /// The signature context holds the PQ output that the input spends, so the
+    /// precomputed data must have been given the spent PQ outputs. PQ signatures have
+    /// only `SIGHASH_ALL`.
+    TransparentPqInput { index: usize },
 }
 
 impl V7SignatureContext<'_> {
     /// Returns the bundle type whose signature this context describes.
     pub(crate) fn bundle_type(&self) -> BundleType {
         match self {
-            V7SignatureContext::Transparent(_) => BundleType::TRANSPARENT,
+            V7SignatureContext::Transparent(_) | V7SignatureContext::TransparentPqInput { .. } => {
+                BundleType::TRANSPARENT
+            }
             V7SignatureContext::SaplingSpend { .. } | V7SignatureContext::SaplingBinding => {
                 BundleType::SAPLING
             }
@@ -91,7 +104,8 @@ impl V7SignatureContext<'_> {
             V7SignatureContext::Transparent(input) => Some(*input.index()),
             V7SignatureContext::SaplingSpend { index }
             | V7SignatureContext::OrchardAction { index }
-            | V7SignatureContext::IronwoodAction { index } => Some(*index),
+            | V7SignatureContext::IronwoodAction { index }
+            | V7SignatureContext::TransparentPqInput { index } => Some(*index),
             V7SignatureContext::SaplingBinding
             | V7SignatureContext::OrchardBinding
             | V7SignatureContext::IronwoodBinding => None,
@@ -130,6 +144,28 @@ impl<'a> SignableInput<'a> {
 }
 
 pub struct SignatureHash(Blake2bHash);
+
+/// The start of every post-quantum (PQ) signing context.
+const PQ_SIGNING_CONTEXT_PREFIX: &[u8] = b"ZCASH/PQ/OUT/";
+
+/// Returns the signing context of a signature for a post-quantum (PQ) input that spends
+/// a PQ output of `format` and `scheme` on `network`.
+///
+/// The signing context is `ZCASH/PQ/OUT/`, the network name, then the format byte and
+/// the scheme byte. The network name is `main` on Mainnet, `test` on Testnet and
+/// `regtest` on Regtest.
+pub fn pq_signing_context(network: NetworkType, format: PqFormat, scheme: PqScheme) -> Vec<u8> {
+    let name: &[u8] = match network {
+        NetworkType::Main => b"main",
+        NetworkType::Test => b"test",
+        NetworkType::Regtest => b"regtest",
+    };
+    let mut context = Vec::with_capacity(PQ_SIGNING_CONTEXT_PREFIX.len() + name.len() + 2);
+    context.extend_from_slice(PQ_SIGNING_CONTEXT_PREFIX);
+    context.extend_from_slice(name);
+    context.extend_from_slice(&[format.to_u8(), scheme.to_u8()]);
+    context
+}
 
 impl AsRef<[u8; 32]> for SignatureHash {
     fn as_ref(&self) -> &[u8; 32] {
@@ -288,11 +324,17 @@ impl<A: Authorization> PrecomputedSighashData<A> {
             None => {
                 let amounts = context.input_amounts().len();
                 let scripts = context.input_scriptpubkeys().len();
+                let pq_spent_outputs = context.pq_spent_outputs().len();
                 if amounts != 0 || scripts != 0 {
                     Err(V7DigestError::MissingTransparentInputContext {
                         expected: 0,
                         amounts,
                         scripts,
+                    })
+                } else if pq_spent_outputs != 0 {
+                    Err(V7DigestError::MissingPqInputContext {
+                        expected: 0,
+                        supplied: pq_spent_outputs,
                     })
                 } else {
                     Ok(None)
@@ -345,6 +387,39 @@ impl<A: Authorization> PrecomputedSighashData<A> {
     /// Returns the transaction, discarding the digests.
     pub fn into_tx(self) -> TransactionData<A> {
         self.tx
+    }
+
+    /// Returns the message that the signature of post-quantum (PQ) input `index` signs on
+    /// `network`.
+    ///
+    /// The message is the length of the [signing context](pq_signing_context) as one
+    /// byte, the signing context for the format and scheme of the PQ output that the
+    /// input spends, then the input's signature digest.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the transaction is not version 7, or if it has no PQ input `index`.
+    pub fn pq_signed_message(&self, network: NetworkType, index: usize) -> Vec<u8> {
+        assert_eq!(
+            self.tx.version,
+            TxVersion::V7,
+            "PQ inputs require a version 7 transaction"
+        );
+        let digest =
+            self.signature_hash(&SignableInput::V7(V7SignatureContext::TransparentPqInput {
+                index,
+            }));
+        let spent = &self
+            .transparent_inputs_digests
+            .as_ref()
+            .expect("version 7 caches its input digests")
+            .pq_spent_outputs()[index];
+        let context = pq_signing_context(network, spent.format(), spent.scheme());
+        let mut message = Vec::with_capacity(1 + context.len() + 32);
+        message.push(u8::try_from(context.len()).expect("signing contexts are short"));
+        message.extend_from_slice(&context);
+        message.extend_from_slice(digest.as_ref());
+        message
     }
 
     /// Computes the signature hash for an input to the transaction.
